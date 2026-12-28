@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -132,11 +133,16 @@ def save_image(image: np.ndarray, output_path: str | Path) -> Path:
 
 
 @lru_cache(maxsize=2)
-def _create_detector(settings: Settings) -> Detector:
+def _create_detector(settings: Settings) -> Any:
+    backend = getattr(settings, "detector_backend", "rf_detr")
+    if backend == "rtdetr":
+        from src.detection.rtdetr_detector import RTDetrDetector
+
+        return RTDetrDetector(settings)
     return Detector(settings)
 
 
-def get_detector(settings: Settings | None = None) -> Detector:
+def get_detector(settings: Settings | None = None) -> Any:
     """Return a shared Detector for these settings so the model loads only once."""
     return _create_detector(settings or load_settings())
 

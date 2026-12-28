@@ -373,6 +373,171 @@ def mean_average_precision(
     return float(sum(values) / len(values)) if values else 0.0
 
 
+COCO_IOU_THRESHOLDS: tuple[float, ...] = (
+    0.50,
+    0.55,
+    0.60,
+    0.65,
+    0.70,
+    0.75,
+    0.80,
+    0.85,
+    0.90,
+    0.95,
+)
+
+SMALL_OBJECT_AREA_LIMIT = 32 * 32
+MEDIUM_OBJECT_AREA_LIMIT = 96 * 96
+
+
+def object_size_category(box: Any) -> str:
+    """Return the COCO-style size category for a box or object."""
+    x1, y1, x2, y2 = _as_box(box)
+    area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if area < SMALL_OBJECT_AREA_LIMIT:
+        return "small"
+    if area <= MEDIUM_OBJECT_AREA_LIMIT:
+        return "medium"
+    return "large"
+
+
+def average_precision_at_thresholds(
+    predictions: Sequence[Any],
+    ground_truth: Sequence[Any],
+    iou_thresholds: Iterable[float] | None = None,
+    class_name: str | None = None,
+) -> float:
+    """Average AP across the supplied IoU thresholds."""
+    thresholds = tuple(iou_thresholds or COCO_IOU_THRESHOLDS)
+    if not thresholds:
+        raise ValidationError("iou_thresholds must not be empty")
+    values = [
+        average_precision(predictions, ground_truth, float(threshold), class_name)
+        for threshold in thresholds
+    ]
+    return float(sum(values) / len(values))
+
+
+def mean_average_precision_at_thresholds(
+    predictions: Sequence[Any],
+    ground_truth: Sequence[Any],
+    iou_thresholds: Iterable[float] | None = None,
+    classes: Iterable[str] | None = None,
+) -> float:
+    """Compute COCO-style mAP averaged over classes and IoU thresholds."""
+    if classes is None:
+        class_set = {_as_label(item) for item in ground_truth}
+        if not class_set:
+            class_set = {_as_label(item) for item in predictions}
+    else:
+        class_set = {str(item) for item in classes}
+    if not class_set:
+        return 0.0
+    thresholds = tuple(iou_thresholds or COCO_IOU_THRESHOLDS)
+    values = [
+        average_precision_at_thresholds(predictions, ground_truth, thresholds, class_name)
+        for class_name in class_set
+    ]
+    return float(sum(values) / len(values)) if values else 0.0
+
+
+def coco_map(
+    predictions: Sequence[Any],
+    ground_truth: Sequence[Any],
+    classes: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Return COCO-style AP at 0.50, 0.75 and 0.50:0.95."""
+    if classes is None:
+        class_set = {_as_label(item) for item in ground_truth}
+        if not class_set:
+            class_set = {_as_label(item) for item in predictions}
+    else:
+        class_set = {str(item) for item in classes}
+    per_class = {}
+    for class_name in sorted(class_set):
+        per_class[class_name] = {
+            "ap_50": average_precision(predictions, ground_truth, 0.50, class_name),
+            "ap_75": average_precision(predictions, ground_truth, 0.75, class_name),
+            "ap_50_95": average_precision_at_thresholds(
+                predictions, ground_truth, COCO_IOU_THRESHOLDS, class_name
+            ),
+        }
+    return {
+        "ap_50": mean_average_precision(predictions, ground_truth, 0.50, classes),
+        "ap_75": mean_average_precision(predictions, ground_truth, 0.75, classes),
+        "map_50_95": mean_average_precision_at_thresholds(
+            predictions, ground_truth, COCO_IOU_THRESHOLDS, classes
+        ),
+        "per_class": per_class,
+        "iou_thresholds": list(COCO_IOU_THRESHOLDS),
+    }
+
+
+def size_stratified_counts(
+    predictions: Sequence[Any],
+    ground_truth: Sequence[Any],
+    iou_threshold: float = 0.5,
+    class_name: str | None = None,
+) -> dict[str, dict[str, int | float]]:
+    """Count TP, FP and FN by ground-truth/prediction object size."""
+    pred_items = [
+        _normalize_detection_item(item, True) for item in _filter_by_class(predictions, class_name)
+    ]
+    gt_items = [
+        _normalize_detection_item(item, False)
+        for item in _filter_by_class(ground_truth, class_name)
+    ]
+    pred_items.sort(key=lambda item: item[2], reverse=True)
+    matched_gt: set[int] = set()
+    matched_pred: set[int] = set()
+    for pi, (pred_box, _label, _score) in enumerate(pred_items):
+        best_index = -1
+        best_iou = iou_threshold
+        for gi, (gt_box, _gt_label, _gt_score) in enumerate(gt_items):
+            if gi in matched_gt:
+                continue
+            value = iou(pred_box, gt_box)
+            if value >= best_iou:
+                best_iou = value
+                best_index = gi
+        if best_index >= 0:
+            matched_gt.add(best_index)
+            matched_pred.add(pi)
+
+    buckets = ("small", "medium", "large")
+    counts = {
+        bucket: {"true_positives": 0, "false_positives": 0, "false_negatives": 0}
+        for bucket in buckets
+    }
+    for gi, (gt_box, _label, _score) in enumerate(gt_items):
+        size = object_size_category(gt_box)
+        if gi in matched_gt:
+            counts[size]["true_positives"] += 1
+        else:
+            counts[size]["false_negatives"] += 1
+    for pi, (pred_box, _label, _score) in enumerate(pred_items):
+        if pi in matched_pred:
+            continue
+        size = object_size_category(pred_box)
+        counts[size]["false_positives"] += 1
+
+    for bucket in buckets:
+        tp = counts[bucket]["true_positives"]
+        fp = counts[bucket]["false_positives"]
+        fn = counts[bucket]["false_negatives"]
+        precision, recall, f1 = precision_recall_f1(tp, fp, fn)
+        counts[bucket].update(
+            {
+                "precision": precision,
+                "recall": recall,
+                "f1": f1,
+                "total_ground_truth": tp + fn,
+                "total_predictions": tp + fp,
+            }
+        )
+    return counts
+
+
 def evaluate_detections(
     predictions: Sequence[Any],
     ground_truth: Sequence[Any],
@@ -464,6 +629,9 @@ class TrackingEvaluationResult:
     mota: float = 0.0
     motp: float = 0.0
     idf1: float = 0.0
+    mostly_tracked: int = 0
+    mostly_lost: int = 0
+    partially_tracked: int = 0
     total_ground_truth: int = 0
     total_predictions: int = 0
     frames: int = 0
@@ -480,6 +648,9 @@ class TrackingEvaluationResult:
             "mota": self.mota,
             "motp": self.motp,
             "idf1": self.idf1,
+            "mostly_tracked": self.mostly_tracked,
+            "mostly_lost": self.mostly_lost,
+            "partially_tracked": self.partially_tracked,
             "total_ground_truth": self.total_ground_truth,
             "total_predictions": self.total_predictions,
             "frames": self.frames,
@@ -559,7 +730,7 @@ def evaluate_tracking(
             matched_pred_indices.add(pi)
             frame_matches[gi] = pi
             tp_total += 1
-            matched_ious.append(value)
+            matched_ious.append(_value)
 
         fp_total += len(pred_norm) - len(matched_pred_indices)
         fn_total += len(gt_norm) - len(matched_gt_indices)
@@ -586,6 +757,22 @@ def evaluate_tracking(
             if frames_sorted[index] - frames_sorted[index - 1] > 1:
                 fragments += 1
     result.fragments = fragments
+
+    # Mostly tracked / mostly lost: fraction of each GT track's lifetime matched.
+    gt_lifetime: dict[Any, int] = defaultdict(int)
+    for gt_items in gt_frames:
+        for gt_id, _box in (_normalize_tracking_item(item) for item in gt_items):
+            if gt_id is not None:
+                gt_lifetime[gt_id] += 1
+    for gt_id, lifetime in gt_lifetime.items():
+        matched_count = len(set(gt_matched_frames.get(gt_id, [])))
+        ratio = matched_count / lifetime if lifetime else 0.0
+        if ratio >= 0.8:
+            result.mostly_tracked += 1
+        elif ratio < 0.2:
+            result.mostly_lost += 1
+        else:
+            result.partially_tracked += 1
 
     result.true_positives = tp_total
     result.false_positives = fp_total

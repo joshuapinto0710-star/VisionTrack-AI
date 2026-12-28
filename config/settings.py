@@ -122,6 +122,17 @@ class Settings:
     device: str = "cpu"
     confidence_threshold: float = 0.25
     iou_threshold: float = 0.45
+    detector_backend: str = "rf_detr"
+    rtdetr_model_dir: Path = (
+        PROJECT_ROOT
+        / "evaluation"
+        / "real_world_annotation"
+        / "results"
+        / "experiment_06_rtdetrv2"
+        / "model"
+    )
+    rtdetr_confidence_threshold: float = 0.5
+    rtdetr_allowed_classes: tuple[str, ...] = ("person", "car")
     image_formats: tuple[str, ...] = field(default_factory=lambda: IMAGE_FORMATS)
     video_formats: tuple[str, ...] = field(default_factory=lambda: VIDEO_FORMATS)
     project_root: Path = PROJECT_ROOT
@@ -199,6 +210,17 @@ class Settings:
                     raise ConfigurationError(
                         f"{name} entries must be lowercase with a leading dot, got {fmt!r}"
                     )
+        if self.detector_backend not in ("rf_detr", "rtdetr"):
+            raise ConfigurationError(
+                f"detector_backend must be 'rf_detr' or 'rtdetr', got {self.detector_backend!r}"
+            )
+        if not 0.0 <= self.rtdetr_confidence_threshold <= 1.0:
+            raise ConfigurationError(
+                f"rtdetr_confidence_threshold must be between 0.0 and 1.0, "
+                f"got {self.rtdetr_confidence_threshold}"
+            )
+        if not self.rtdetr_allowed_classes:
+            raise ConfigurationError("rtdetr_allowed_classes must not be empty")
         self.tracking.validate()
         self.logging.validate()
 
@@ -254,6 +276,12 @@ class Settings:
                 else True
             ),
         )
+        detector_backend = get("VT_DETECTOR_BACKEND", "rf_detr") or "rf_detr"
+        rtdetr_model_dir_raw = get("VT_RTDETR_MODEL_DIR")
+        rtdetr_allowed_raw = get("VT_RTDETR_ALLOWED_CLASSES", "person,car") or "person,car"
+        rtdetr_allowed_classes = tuple(
+            item.strip() for item in rtdetr_allowed_raw.split(",") if item.strip()
+        )
         settings = cls(
             model_name=get("VT_MODEL_NAME", "rf-detr-nano.pth") or "rf-detr-nano.pth",
             models_dir=_resolve_path(get("VT_MODELS_DIR", "models") or "models", root),
@@ -263,6 +291,21 @@ class Settings:
             device=get("VT_DEVICE", "cpu") or "cpu",
             confidence_threshold=get_float("VT_CONFIDENCE_THRESHOLD", 0.25),
             iou_threshold=get_float("VT_IOU_THRESHOLD", 0.45),
+            detector_backend=detector_backend,
+            rtdetr_model_dir=(
+                _resolve_path(rtdetr_model_dir_raw, root)
+                if rtdetr_model_dir_raw is not None
+                else (
+                    PROJECT_ROOT
+                    / "evaluation"
+                    / "real_world_annotation"
+                    / "results"
+                    / "experiment_06_rtdetrv2"
+                    / "model"
+                )
+            ),
+            rtdetr_confidence_threshold=get_float("VT_RTDETR_CONFIDENCE_THRESHOLD", 0.5),
+            rtdetr_allowed_classes=rtdetr_allowed_classes or ("person", "car"),
             project_root=root,
             data_dir=_resolve_path(get("VT_DATA_DIR", "data") or "data", root),
             outputs_dir=_resolve_path(get("VT_OUTPUT_DIR", "outputs") or "outputs", root),

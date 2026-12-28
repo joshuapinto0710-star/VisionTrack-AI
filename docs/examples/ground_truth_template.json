@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0",
+  "description": "Illustrative template only. This is not real evaluation data and must not be used as an accuracy result.",
+  "video": "real_world_traffic.mp4",
+  "width": 1920,
+  "height": 1080,
+  "fps": 25.0,
+  "frames": [
+    {
+      "frame_index": 0,
+      "annotations": [
+        {
+          "object_id": 1,
+          "label": "car",
+          "box": [100.0, 200.0, 260.0, 320.0],
+          "crossing": null
+        },
+        {
+          "object_id": 2,
+          "label": "person",
+          "box": [400.0, 150.0, 430.0, 230.0],
+          "crossing": "in"
+        }
+      ]
+    },
+    {
+      "frame_index": 25,
+      "annotations": [
+        {
+          "object_id": 1,
+          "label": "car",
+          "box": [180.0, 210.0, 340.0, 330.0],
+          "crossing": null
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "annotator": "manual",
+    "notes": "Replace every value with annotations from a real video before evaluation."
+  }
+}

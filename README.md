@@ -7,9 +7,10 @@ The project runs on ordinary laptops without a GPU. It uses RF-DETR Nano for
 detection, a standalone ByteTrack-style tracker for tracking, OpenCV for video
 processing, Plotly for charts, and Streamlit for the dashboard.
 
-> **Current status:** Phases 1-8 are implemented. The Streamlit dashboard is available
+> **Current status:** Phases 1-11 are implemented. The Streamlit dashboard is available
 > with Overview, Image Detection, Video Analytics, Tracking and Counting, Analytics,
-> and Evaluation and Benchmarks pages.
+> and Evaluation and Benchmarks pages. Evaluation evidence is stored under
+> `evaluation/real_world_annotation/results/`.
 
 ## Objectives
 
@@ -69,8 +70,10 @@ VisionTrack-AI/
 │   ├── components.py              # Reusable Streamlit UI components
 │   └── visualizations.py          # Plotly chart builders
 ├── docs/
+│   ├── FINAL_PROJECT_REPORT.md    # Final technical report
+│   ├── ground_truth.md            # Ground-truth annotation format
 │   ├── licenses/                  # Third-party license texts
-│   └── screenshots/               # Pre-migration README screenshots
+│   └── screenshots/               # Dashboard screenshots
 ├── scripts/
 │   └── download_model.py          # Explicit RF-DETR Nano checkpoint download
 ├── src/
@@ -168,6 +171,23 @@ detection, or tests.
 
 The checkpoint is not committed to Git. `models/` and `*.pth` are ignored.
 
+### Optional RT-DETRv2 backend
+
+RT-DETRv2 is optional and is not the default. Its dependencies are separate from
+the main environment because it needs `transformers` and a compatible CPU
+PyTorch build. The checkpoints are stored under
+`evaluation/real_world_annotation/results/experiment_06_rtdetrv2/model/`.
+
+```bash
+VT_DETECTOR_BACKEND=rtdetr python -m streamlit run app.py
+```
+
+If the optional dependencies are missing, the application raises a clear
+`ModelError`. It does not fall back to RF-DETR silently.
+
+FFmpeg is needed for browser-compatible H.264 video export. Without FFmpeg, the
+processed video is still written with the default OpenCV codec.
+
 ## Dashboard launch
 
 Start the dashboard from the project root:
@@ -222,6 +242,23 @@ From the dashboard:
 5. Click **Process video**.
 6. Review the processed video, metrics, counts, charts, and download the result.
 
+## Evaluation summary
+
+Evaluation reports from Phases 1-10 are stored under
+`evaluation/real_world_annotation/results/`.
+
+- RF-DETR Nano on 30 frames: TP 16, FP 155, FN 100, precision 0.0936,
+  recall 0.1379, F1 0.1115.
+- RT-DETRv2 person/car on the same 30 frames: TP 15, FP 125, FN 101,
+  precision 0.1071, recall 0.1293, F1 0.1172.
+- Tracking: RF-DETR Nano MOTA -1.5345, MOTP 0.6197. IDF1 1.0 is degenerate
+  because only 3 of 7 ground-truth identities were matched. HOTA was not
+  evaluated.
+- Counting: synthetic tests passed. No manually verified real-world crossing
+  events were available, so real-world counting accuracy is unvalidated.
+- Dataset: 34 distinct annotated frames, 132 annotations, 10 unique identities,
+  person and car only. This is too small to show broad generalization.
+
 ## Evaluation and benchmarking
 
 The **Evaluation and Benchmarks** page lists JSON, CSV, and Markdown reports from the
@@ -238,8 +275,8 @@ results.
 
 ## Screenshots
 
-The screenshots in `docs/screenshots/` show the current RF-DETR Nano dashboard.
-They are refreshed when the dashboard changes.
+The screenshots in `docs/screenshots/` show the dashboard. Some were captured
+before the RF-DETR migration. Refresh them after UI changes.
 
 Overview:
 
@@ -326,7 +363,9 @@ evaluation utilities.
   machine and video size.
 - `VT_IOU_THRESHOLD` is retained for configuration compatibility. RF-DETR is an
   end-to-end detector and does not use an NMS IoU threshold.
-- The screenshots in `docs/screenshots/` show the current RF-DETR Nano dashboard.
+- Some screenshots were captured before the RF-DETR migration.
+- Real-world detection, tracking and counting accuracy are limited and not
+  suitable for production claims.
 
 ## Licensing and third-party notices
 
@@ -352,7 +391,10 @@ inventory, not legal advice, and it does not clear the project for publication.
 
 The project was checked with:
 
-- `pytest -q`: 202 passed
+- `pytest -q`: 242 passed, 1 skipped
 - `ruff check .`: all checks passed
 - `ruff format --check .`: all files formatted
 - `pip check`: no broken requirements found
+
+These checks show the code runs. They do not show that detection, tracking or
+counting is accurate.

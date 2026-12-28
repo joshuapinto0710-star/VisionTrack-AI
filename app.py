@@ -36,7 +36,7 @@ from src.exceptions import (
 )
 from src.file_utils import ensure_directories
 from src.processing.image_processor import process_image
-from src.processing.video_processor import process_video
+from src.processing.video_processor import get_video_metadata, process_video
 
 
 def _bgr_to_rgb(image: np.ndarray) -> np.ndarray:
@@ -81,6 +81,98 @@ def _video_counts(result: Any) -> dict[str, int]:
     if isinstance(counts, dict) and counts:
         return counts
     return {}
+
+
+def _uploaded_video_dimensions(uploaded_file: Any) -> tuple[int, int] | None:
+    """Read width and height from an uploaded video without processing it."""
+    if uploaded_file is None:
+        return None
+    suffix = Path(uploaded_file.name).suffix.lower() or ".mp4"
+    temp_path = _save_upload_to_temp(uploaded_file, suffix)
+    try:
+        metadata = get_video_metadata(temp_path)
+    except (OSError, ProcessingError, ValidationError, FileHandlingError, ValueError):
+        return None
+    finally:
+        _cleanup_path(temp_path)
+
+    width = getattr(metadata, "width", None)
+    height = getattr(metadata, "height", None)
+    if not isinstance(width, int) or not isinstance(height, int):
+        return None
+    if width < 1 or height < 1:
+        return None
+    return width, height
+
+
+def default_counting_line(width: int, height: int) -> tuple[int, int, int, int]:
+    """Return a full-width horizontal line at the vertical middle of a video."""
+    if not isinstance(width, int) or not isinstance(height, int):
+        raise ValidationError("Video width and height must be integers")
+    if width < 1 or height < 1:
+        raise ValidationError(f"Video dimensions must be positive, got {width}x{height}")
+    y_position = height // 2
+    return 0, y_position, width, y_position
+
+
+def _coerce_dimension(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"{name} must be an integer")
+    number = int(value)
+    if number != value:
+        raise ValidationError(f"{name} must be an integer")
+    return number
+
+
+def validate_counting_line(
+    line_coordinates: Any,
+    video_width: int,
+    video_height: int,
+) -> tuple[int, int, int, int]:
+    """Validate a counting line against video dimensions."""
+    if not isinstance(line_coordinates, (tuple, list)) or len(line_coordinates) != 4:
+        raise ValidationError("A counting line must contain four coordinates")
+    video_width = _coerce_dimension(video_width, "video_width")
+    video_height = _coerce_dimension(video_height, "video_height")
+    if video_width < 1 or video_height < 1:
+        raise ValidationError(
+            f"Video dimensions must be positive, got {video_width}x{video_height}"
+        )
+
+    x1 = _coerce_dimension(line_coordinates[0], "x1")
+    y1 = _coerce_dimension(line_coordinates[1], "y1")
+    x2 = _coerce_dimension(line_coordinates[2], "x2")
+    y2 = _coerce_dimension(line_coordinates[3], "y2")
+
+    if not (0 <= x1 <= video_width and 0 <= x2 <= video_width):
+        raise ValidationError("Counting-line x coordinates must be inside the video width")
+    if not (0 <= y1 <= video_height and 0 <= y2 <= video_height):
+        raise ValidationError("Counting-line y coordinates must be inside the video height")
+    if (x1, y1) == (x2, y2):
+        raise ValidationError("Counting-line start and end must be different")
+    return x1, y1, x2, y2
+
+
+def resolve_counting_line(
+    line_coordinates: Any,
+    video_width: int,
+    video_height: int,
+    *,
+    enabled: bool = True,
+) -> tuple[int, int, int, int] | None:
+    """Resolve a dashboard counting line, or return None when disabled."""
+    if not enabled:
+        return None
+    if line_coordinates is None:
+        line_coordinates = default_counting_line(video_width, video_height)
+    return validate_counting_line(line_coordinates, video_width, video_height)
+
+
+# Backward/alternative names used by tests and callers.
+default_line = default_counting_line
+default_counting_line_for_video = default_counting_line
+validate_line = validate_counting_line
+resolve_line = resolve_counting_line
 
 
 def load_dashboard_settings() -> Any:
@@ -128,7 +220,22 @@ def run_video_processing(
         output_path = getattr(result, "output_path", None) or getattr(
             result, "annotated_video_path", None
         )
-        return {"result": result, "output_path": output_path}
+        browser_path = (
+            getattr(result, "browser_video_path", None)
+            or getattr(result, "converted_video_path", None)
+            or getattr(result, "playback_video_path", None)
+            or getattr(result, "h264_video_path", None)
+        )
+        if browser_path is not None and not Path(browser_path).exists():
+            browser_path = None
+        return {
+            "result": result,
+            "output_path": output_path,
+            "browser_video_path": browser_path,
+            "converted_video_path": browser_path,
+            "playback_video_path": browser_path,
+            "h264_video_path": browser_path,
+        }
     finally:
         _cleanup_path(temp_path)
 
@@ -160,10 +267,21 @@ def render_overview(settings: Any) -> None:
 
 
 def render_image_detection(settings: Any) -> None:
-    render_header("Image Detection", "Upload an image and run the RF-DETR Nano detector")
-    uploaded = st.file_uploader(
-        "Choose an image", type=["jpg", "jpeg", "png", "bmp", "webp", "tiff"]
+    st.markdown(
+        "<style>div[data-testid='stVerticalBlock']{gap:0.4rem;} "
+        ".stImage{margin-bottom:0.2rem;} "
+        "div[style*='2147483647']{display:none !important;}</style>",
+        unsafe_allow_html=True,
     )
+    render_header("Image Detection", "Upload an image and run the RF-DETR Nano detector")
+    upload_col, action_col = st.columns([4, 1])
+    with upload_col:
+        uploaded = st.file_uploader(
+            "Choose an image", type=["jpg", "jpeg", "png", "bmp", "webp", "tiff"], help=None
+        )
+    run_clicked = False
+    with action_col:
+        run_clicked = st.button("Run detection", type="primary")
     if uploaded is None:
         render_empty_state("Upload an image to begin detection.")
         return
@@ -172,9 +290,13 @@ def render_image_detection(settings: Any) -> None:
     if original is None:
         render_error("The uploaded image could not be decoded.")
         return
-    st.image(_bgr_to_rgb(original), caption="Original image", use_container_width=True)
+    original_rgb = _bgr_to_rgb(original)
+    original_width = min(int(original_rgb.shape[1]), 320)
+    original_left, original_center, original_right = st.columns([1, 2, 1])
+    with original_center:
+        st.image(original_rgb, caption="Original image", width=original_width)
 
-    if st.button("Run detection", type="primary"):
+    if run_clicked:
         try:
             with st.spinner("Running detection..."):
                 output = run_image_detection(uploaded, settings)
@@ -188,29 +310,35 @@ def render_image_detection(settings: Any) -> None:
         return
     result = output["result"]
     annotated = output["annotated"]
-    if annotated is not None:
-        st.image(_bgr_to_rgb(annotated), caption="Annotated image", use_container_width=True)
-    render_metric_row(
-        {
-            "Detections": result.total_detections,
-            "Inference ms": round(float(result.inference_ms), 2),
-        }
-    )
-    counts = _image_counts(result)
-    if counts:
-        st.subheader("Class counts")
-        chart = build_count_chart(counts)
-        if chart is not None:
-            st.plotly_chart(chart, use_container_width=True)
-    st.subheader("Detection details")
-    render_detection_table(getattr(result, "detections", ()))
 
-    annotated_path = output.get("annotated_path")
-    if annotated_path is not None and Path(annotated_path).exists():
-        with open(annotated_path, "rb") as handle:
-            st.download_button(
-                "Download annotated image", handle.read(), file_name=Path(annotated_path).name
-            )
+    left_col, center_col, right_col = st.columns([1, 4, 1])
+    with center_col:
+        if annotated is not None:
+            annotated_rgb = _bgr_to_rgb(annotated)
+            annotated_width = min(int(annotated_rgb.shape[1]), 700)
+            st.image(annotated_rgb, caption="Annotated image", width=annotated_width)
+
+        metric_left, metric_right = st.columns(2)
+        with metric_left:
+            st.metric("Detections", result.total_detections)
+        with metric_right:
+            st.metric("Inference ms", round(float(result.inference_ms), 2))
+
+        counts = _image_counts(result)
+        if counts:
+            st.subheader("Class counts")
+            chart = build_count_chart(counts)
+            if chart is not None:
+                st.plotly_chart(chart, width=520)
+        st.subheader("Detection details")
+        render_detection_table(getattr(result, "detections", ()))
+
+        annotated_path = output.get("annotated_path")
+        if annotated_path is not None and Path(annotated_path).exists():
+            with open(annotated_path, "rb") as handle:
+                st.download_button(
+                    "Download annotated image", handle.read(), file_name=Path(annotated_path).name
+                )
 
 
 def render_video_analytics(settings: Any) -> None:
@@ -223,15 +351,39 @@ def render_video_analytics(settings: Any) -> None:
     mode = st.selectbox("Processing mode", ["Detection only", "Tracking", "Tracking + analytics"])
     counting_line_enabled = False
     line_coordinates = (0, 0, 0, 0)
+    video_dimensions = _uploaded_video_dimensions(uploaded) if uploaded is not None else None
     if mode == "Tracking + analytics":
         counting_line_enabled = st.checkbox("Enable counting line", value=True)
         if counting_line_enabled:
-            col1, col2, col3, col4 = st.columns(4)
-            x1 = col1.number_input("Line x1", value=0, step=1)
-            y1 = col2.number_input("Line y1", value=120, step=1)
-            x2 = col3.number_input("Line x2", value=320, step=1)
-            y2 = col4.number_input("Line y2", value=120, step=1)
-            line_coordinates = (int(x1), int(y1), int(x2), int(y2))
+            if video_dimensions is None:
+                st.warning("Video dimensions could not be read. The counting line is disabled.")
+                counting_line_enabled = False
+            else:
+                video_width, video_height = video_dimensions
+                default_line = default_counting_line(video_width, video_height)
+                widget_key = f"{uploaded.name}:{uploaded.size}"
+                col1, col2, col3, col4 = st.columns(4)
+                x1 = col1.number_input(
+                    "Line x1", value=default_line[0], step=1, key=f"line_x1:{widget_key}"
+                )
+                y1 = col2.number_input(
+                    "Line y1", value=default_line[1], step=1, key=f"line_y1:{widget_key}"
+                )
+                x2 = col3.number_input(
+                    "Line x2", value=default_line[2], step=1, key=f"line_x2:{widget_key}"
+                )
+                y2 = col4.number_input(
+                    "Line y2", value=default_line[3], step=1, key=f"line_y2:{widget_key}"
+                )
+                line_coordinates = (int(x1), int(y1), int(x2), int(y2))
+                try:
+                    line_coordinates = validate_counting_line(
+                        line_coordinates, video_width, video_height
+                    )
+                except ValidationError as exc:
+                    st.error(str(exc))
+                    counting_line_enabled = False
+                    line_coordinates = (0, 0, 0, 0)
 
     if st.button("Process video", type="primary"):
         try:
@@ -259,8 +411,21 @@ def render_video_analytics(settings: Any) -> None:
         return
     result = output["result"]
     output_path = output.get("output_path")
+    result = output.get("result")
+    playback_path = (
+        output.get("browser_video_path")
+        or output.get("converted_video_path")
+        or output.get("playback_video_path")
+        or output.get("h264_video_path")
+        or (getattr(result, "browser_video_path", None) if result is not None else None)
+        or (getattr(result, "converted_video_path", None) if result is not None else None)
+        or (getattr(result, "playback_video_path", None) if result is not None else None)
+        or (getattr(result, "h264_video_path", None) if result is not None else None)
+        or output_path
+    )
+    if playback_path is not None and Path(playback_path).exists():
+        st.video(str(playback_path))
     if output_path is not None and Path(output_path).exists():
-        st.video(str(output_path))
         with open(output_path, "rb") as handle:
             st.download_button(
                 "Download processed video", handle.read(), file_name=Path(output_path).name

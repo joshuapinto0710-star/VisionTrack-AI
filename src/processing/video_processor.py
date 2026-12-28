@@ -61,6 +61,10 @@ class VideoProcessingResult:
     video_path: Path | None = None
     output_path: Path | None = None
     annotated_video_path: Path | None = None
+    browser_video_path: Path | None = None
+    converted_video_path: Path | None = None
+    playback_video_path: Path | None = None
+    h264_video_path: Path | None = None
     width: int = 0
     height: int = 0
     fps: float = 0.0
@@ -219,10 +223,12 @@ def _convert_video_to_h264(output_path: Path) -> bool:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return False
+    converted_path = Path(output_path).with_name(Path(output_path).stem + "_h264.mp4")
     temporary_path = Path(output_path).with_name(Path(output_path).stem + ".h264.tmp.mp4")
     try:
         with contextlib.suppress(OSError):
             temporary_path.unlink(missing_ok=True)
+            converted_path.unlink(missing_ok=True)
         subprocess.run(
             [
                 ffmpeg,
@@ -235,6 +241,8 @@ def _convert_video_to_h264(output_path: Path) -> bool:
                 "fast",
                 "-crf",
                 "23",
+                "-pix_fmt",
+                "yuv420p",
                 "-movflags",
                 "+faststart",
                 "-an",
@@ -247,11 +255,12 @@ def _convert_video_to_h264(output_path: Path) -> bool:
         )
         if not temporary_path.exists() or temporary_path.stat().st_size <= 0:
             raise RuntimeError("FFmpeg produced an empty output")
-        temporary_path.replace(output_path)
+        temporary_path.replace(converted_path)
         return True
     except Exception:
         with contextlib.suppress(OSError):
             temporary_path.unlink(missing_ok=True)
+            converted_path.unlink(missing_ok=True)
         return False
 
 
@@ -442,7 +451,12 @@ def process_video(
         if writer is not None:
             writer.release()
             writer = None
-            _convert_video_to_h264(output_path)
+            converted = _convert_video_to_h264(output_path)
+            converted_path = (
+                output_path.with_name(output_path.stem + "_h264.mp4") if converted else None
+            )
+            if converted_path is not None and not converted_path.exists():
+                converted_path = None
 
         processing_seconds = time.perf_counter() - started_at
         average_inference_ms = (
@@ -509,6 +523,10 @@ def process_video(
                 active_counter.directional_counts if active_counter is not None else {}
             ),
             trajectories=(active_counter.trajectories if active_counter is not None else {}),
+            browser_video_path=converted_path,
+            converted_video_path=converted_path,
+            playback_video_path=converted_path,
+            h264_video_path=converted_path,
             metadata=metadata,
         )
     except Exception as exc:
