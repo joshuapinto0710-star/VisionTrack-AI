@@ -1,0 +1,16 @@
+# Core runtime dependencies for VisionTrack AI (CPU-compatible).
+# Versions match the tested Python 3.12 environment.
+
+torch>=2.5
+torchvision>=0.20
+rfdetr>=1.14
+scipy>=1.10
+opencv-python>=4.9
+numpy>=1.26
+pandas>=2.2
+plotly>=5.20
+streamlit>=1.40
+
+# Development and quality tools
+pytest>=8.0
+ruff>=0.6
