@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import stat
 from pathlib import Path
 
@@ -45,22 +46,47 @@ def is_within(path: str | Path, root: str | Path) -> bool:
     return True
 
 
+def _is_unsafe_path_part(part: str) -> bool:
+    """Return True when ``part`` is not a single safe relative path component.
+
+    The check is platform-independent. It rejects POSIX absolute paths,
+    Windows drive-letter paths (``C:\\file`` and ``C:file``), Windows UNC and
+    device paths (``\\\\server\\share``, ``\\?\\...``), traversal parts
+    (``..``), and parts that contain any path separator. Plain file names
+    such as ``frame_0001.png`` remain valid on every operating system.
+    """
+    if not part or not part.strip():
+        return True
+    if "\x00" in part:
+        return True
+    # Both separators are rejected so a Windows-style path cannot slip through
+    # when the code runs on Linux (and the reverse).
+    if "/" in part or "\\" in part:
+        return True
+    # Drive-letter paths such as "C:" or "C:evil.txt".
+    if re.match(r"^[A-Za-z]:", part):
+        return True
+    # POSIX roots and home-relative paths.
+    if part in (".", "..") or part.startswith("~"):
+        return True
+    # Windows reserved characters.
+    return bool(any(char in part for char in '<>:"|?*'))
+
+
 def safe_output_path(root: str | Path, *parts: str) -> Path:
     """Build an output path inside ``root`` and create its parent directory.
 
-    Rejects empty parts, absolute parts, and paths that escape ``root``
-    (for example ``..`` traversal). Raises ValidationError on invalid input
-    and FileHandlingError when the directory cannot be created.
+    Rejects empty parts, absolute parts (POSIX and Windows), Windows UNC and
+    drive-letter paths, and paths that escape ``root`` (for example ``..``
+    traversal). Raises ValidationError on invalid input and
+    FileHandlingError when the directory cannot be created.
     """
     if not parts:
         raise ValidationError("At least one path part is required")
     resolved_root = Path(root).resolve()
     candidate = resolved_root
     for part in parts:
-        if not part or not part.strip():
-            raise ValidationError("Path parts must not be empty")
-        part_path = Path(part)
-        if part_path.is_absolute() or part_path.drive or part_path.name != part:
+        if not isinstance(part, str) or _is_unsafe_path_part(part):
             raise ValidationError(f"Unsafe path part: {part!r}")
         candidate = candidate / part
     resolved = candidate.resolve()

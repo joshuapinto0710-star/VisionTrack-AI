@@ -110,6 +110,54 @@ def test_safe_output_path_rejects_unsafe_parts(tmp_path: Path, parts: tuple[str,
         safe_output_path(tmp_path, *parts)
 
 
+@pytest.mark.parametrize(
+    "part",
+    [
+        # POSIX absolute paths.
+        "/etc/passwd",
+        "/tmp/evil.txt",
+        # Windows drive-letter paths (both separators).
+        "C:\\Windows\\system32\\evil.txt",
+        "C:/Windows/system32/evil.txt",
+        "c:evil.txt",
+        # Windows UNC and device paths.
+        "\\\\server\\share\\evil.txt",
+        "//server/share/evil.txt",
+        "\\?\\C:\\evil.txt",
+        # Traversal and multi-component paths.
+        "..",
+        ".",
+        "../escape.txt",
+        "nested/file.txt",
+        "nested\\file.txt",
+        "~/.ssh/id_rsa",
+        "bad\x00name.txt",
+    ],
+)
+def test_safe_output_path_rejects_platform_independent_unsafe_parts(
+    tmp_path: Path, part: str
+) -> None:
+    with pytest.raises(ValidationError):
+        safe_output_path(tmp_path, part)
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ("frame_0001.png",),
+        ("images", "frame_0001.png"),
+        ("reports", "summary.json"),
+        ("my file (1).jpg",),
+    ],
+)
+def test_safe_output_path_accepts_legitimate_relative_parts(
+    tmp_path: Path, parts: tuple[str, ...]
+) -> None:
+    result = safe_output_path(tmp_path, *parts)
+    assert result == tmp_path.resolve().joinpath(*parts)
+    assert result.parent.is_dir()
+
+
 def test_safe_output_path_wraps_os_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail_mkdir(self: Path, *args: object, **kwargs: object) -> None:
         raise OSError("denied")

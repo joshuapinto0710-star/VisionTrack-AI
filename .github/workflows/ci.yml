@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  RTDETR_REPO_ID: PekingU/rtdetr_v2_r18vd
+  RTDETR_REVISION: 5650961749fa93567c0d46fc7f43ea4f9e914107
+  RTDETR_CHECKPOINT: model.safetensors
+  RTDETR_CHECKPOINT_SHA256: d18309d0d7ea57048138885c4c6ecfcb1e24506fc6153b94ad484f8ab62c7115
+  RTDETR_MODEL_DIR: evaluation/real_world_annotation/results/experiment_06_rtdetrv2/model
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -22,6 +29,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-rtdetr.txt
 
       - name: Upgrade pip
         run: python -m pip install --upgrade pip
@@ -31,6 +42,53 @@ jobs:
 
       - name: Install project dependencies
         run: python -m pip install -r requirements.txt
+
+      - name: Install RT-DETRv2 dependencies
+        run: python -m pip install -r requirements-rtdetr.txt
+
+      - name: Cache RT-DETRv2 checkpoint
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.RTDETR_MODEL_DIR }}
+          key: rtdetr-checkpoint-${{ env.RTDETR_REVISION }}-${{ hashFiles('src/detection/rtdetr_detector.py') }}
+          restore-keys: |
+            rtdetr-checkpoint-${{ env.RTDETR_REVISION }}-
+
+      - name: Provision and verify RT-DETRv2 checkpoint
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          from huggingface_hub import hf_hub_download
+
+          repo_id = os.environ["RTDETR_REPO_ID"]
+          revision = os.environ["RTDETR_REVISION"]
+          checkpoint_name = os.environ["RTDETR_CHECKPOINT"]
+          expected_sha = os.environ["RTDETR_CHECKPOINT_SHA256"]
+          model_dir = Path(os.environ["RTDETR_MODEL_DIR"])
+          model_dir.mkdir(parents=True, exist_ok=True)
+
+          for filename in ("config.json", "preprocessor_config.json", checkpoint_name):
+              hf_hub_download(
+                  repo_id=repo_id,
+                  filename=filename,
+                  revision=revision,
+                  local_dir=str(model_dir),
+              )
+
+          checkpoint = model_dir / checkpoint_name
+          if not checkpoint.is_file():
+              raise SystemExit(f"RT-DETRv2 checkpoint was not downloaded: {checkpoint}")
+
+          digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+          if digest != expected_sha:
+              raise SystemExit(
+                  f"RT-DETRv2 checkpoint SHA-256 mismatch: got {digest}, expected {expected_sha}"
+              )
+          print(f"Verified RT-DETRv2 checkpoint: {checkpoint} ({checkpoint.stat().st_size} bytes)")
+          PY
 
       - name: Run Ruff linting
         run: ruff check .
@@ -42,4 +100,4 @@ jobs:
         run: python -m pip check
 
       - name: Run tests
-        run: python -m pytest -q
+        run: python -m pytest -q -ra
