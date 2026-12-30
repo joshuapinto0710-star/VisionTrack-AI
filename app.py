@@ -1286,8 +1286,15 @@ def render_evaluation(settings: Any) -> None:
     if not report_files:
         render_empty_state("No evaluation reports are available yet.")
     else:
-        selected = st.selectbox("Available report", [str(path) for path in report_files])
-        path = Path(selected)
+        report_options = {}
+        for path in report_files:
+            try:
+                label = str(path.relative_to(settings.project_root))
+            except ValueError:
+                label = str(path)
+            report_options[label] = path
+        selected = st.selectbox("Available report", list(report_options))
+        path = report_options[selected]
         if path.suffix.lower() == ".json":
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))

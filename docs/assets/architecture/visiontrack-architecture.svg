@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">VisionTrack AI architecture</title>
+  <desc id="desc">Architecture diagram showing inputs, detection, tracking, counting, annotation, dashboard, and exports.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#94a3b8" />
+    </marker>
+    <style>
+      .box { fill: #111827; stroke: #334155; stroke-width: 2; rx: 12; }
+      .input { fill: #1f2937; }
+      .detector { fill: #1e3a8a; }
+      .track { fill: #14532d; }
+      .count { fill: #7c2d12; }
+      .eval { fill: #581c87; }
+      .ui { fill: #0f766e; }
+      .export { fill: #374151; }
+      .title { fill: #f8fafc; font: 700 18px Arial, sans-serif; }
+      .text { fill: #cbd5e1; font: 14px Arial, sans-serif; }
+      .small { fill: #94a3b8; font: 12px Arial, sans-serif; }
+      .line { stroke: #94a3b8; stroke-width: 2; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1200" height="760" fill="#020617" />
+
+  <text x="600" y="42" text-anchor="middle" class="title" font-size="28">VisionTrack AI Architecture</text>
+  <text x="600" y="68" text-anchor="middle" class="small">CPU-friendly detection, tracking, counting, annotation, and dashboard workflow</text>
+
+  <!-- Inputs -->
+  <rect x="40" y="110" width="150" height="72" class="box input" />
+  <text x="115" y="142" text-anchor="middle" class="title">Image files</text>
+  <text x="115" y="166" text-anchor="middle" class="small">JPG, PNG, BMP...</text>
+
+  <rect x="40" y="210" width="150" height="72" class="box input" />
+  <text x="115" y="242" text-anchor="middle" class="title">Video files</text>
+  <text x="115" y="266" text-anchor="middle" class="small">MP4, AVI, MOV...</text>
+
+  <rect x="40" y="310" width="150" height="72" class="box input" />
+  <text x="115" y="342" text-anchor="middle" class="title">Webcam</text>
+  <text x="115" y="366" text-anchor="middle" class="small">Live capture</text>
+
+  <rect x="40" y="410" width="150" height="72" class="box input" />
+  <text x="115" y="442" text-anchor="middle" class="title">RTSP stream</text>
+  <text x="115" y="466" text-anchor="middle" class="small">CCTV-style input</text>
+
+  <!-- Validation -->
+  <rect x="250" y="240" width="170" height="86" class="box" />
+  <text x="335" y="272" text-anchor="middle" class="title">Input validation</text>
+  <text x="335" y="296" text-anchor="middle" class="small">Format, size, safety</text>
+  <text x="335" y="316" text-anchor="middle" class="small">Frame extraction</text>
+
+  <!-- Detector -->
+  <rect x="480" y="150" width="210" height="92" class="box detector" />
+  <text x="585" y="184" text-anchor="middle" class="title">RF-DETR Nano</text>
+  <text x="585" y="208" text-anchor="middle" class="small">Default detector</text>
+  <text x="585" y="228" text-anchor="middle" class="small">CPU compatible</text>
+
+  <rect x="480" y="275" width="210" height="92" class="box detector" />
+  <text x="585" y="309" text-anchor="middle" class="title">RT-DETRv2</text>
+  <text x="585" y="333" text-anchor="middle" class="small">Optional backend</text>
+  <text x="585" y="353" text-anchor="middle" class="small">Separate environment</text>
+
+  <rect x="480" y="400" width="210" height="92" class="box" />
+  <text x="585" y="434" text-anchor="middle" class="title">Detection processing</text>
+  <text x="585" y="458" text-anchor="middle" class="small">Confidence and class filters</text>
+  <text x="585" y="478" text-anchor="middle" class="small">Bounding boxes</text>
+
+  <!-- Tracking -->
+  <rect x="760" y="200" width="190" height="92" class="box track" />
+  <text x="855" y="234" text-anchor="middle" class="title">ByteTrack tracking</text>
+  <text x="855" y="258" text-anchor="middle" class="small">Persistent object IDs</text>
+  <text x="855" y="278" text-anchor="middle" class="small">Trajectories</text>
+
+  <!-- Counting -->
+  <rect x="760" y="330" width="190" height="92" class="box count" />
+  <text x="855" y="364" text-anchor="middle" class="title">Counting</text>
+  <text x="855" y="388" text-anchor="middle" class="small">Unique object counts</text>
+  <text x="855" y="408" text-anchor="middle" class="small">IN/OUT line crossing</text>
+
+  <!-- Annotation/Evaluation -->
+  <rect x="760" y="460" width="190" height="92" class="box eval" />
+  <text x="855" y="494" text-anchor="middle" class="title">Annotation and evaluation</text>
+  <text x="855" y="518" text-anchor="middle" class="small">Consensus pseudo-labels</text>
+  <text x="855" y="538" text-anchor="middle" class="small">Metrics and reports</text>
+
+  <!-- Dashboard -->
+  <rect x="1000" y="220" width="160" height="92" class="box ui" />
+  <text x="1080" y="254" text-anchor="middle" class="title">Streamlit dashboard</text>
+  <text x="1080" y="278" text-anchor="middle" class="small">10 pages</text>
+  <text x="1080" y="298" text-anchor="middle" class="small">Charts and controls</text>
+
+  <!-- Exports -->
+  <rect x="1000" y="350" width="160" height="92" class="box export" />
+  <text x="1080" y="384" text-anchor="middle" class="title">Exports</text>
+  <text x="1080" y="408" text-anchor="middle" class="small">JSON, CSV, Markdown</text>
+  <text x="1080" y="428" text-anchor="middle" class="small">Annotated media</text>
+
+  <!-- Lines -->
+  <line x1="190" y1="146" x2="250" y2="260" class="line" />
+  <line x1="190" y1="246" x2="250" y2="275" class="line" />
+  <line x1="190" y1="346" x2="250" y2="290" class="line" />
+  <line x1="190" y1="446" x2="250" y2="310" class="line" />
+
+  <line x1="420" y1="283" x2="480" y2="196" class="line" />
+  <line x1="420" y1="283" x2="480" y2="321" class="line" />
+  <line x1="420" y1="283" x2="480" y2="446" class="line" />
+
+  <line x1="690" y1="196" x2="760" y2="246" class="line" />
+  <line x1="690" y1="321" x2="760" y2="246" class="line" />
+  <line x1="690" y1="446" x2="760" y2="246" class="line" />
+  <line x1="690" y1="446" x2="760" y2="376" class="line" />
+  <line x1="690" y1="446" x2="760" y2="506" class="line" />
+
+  <line x1="950" y1="246" x2="1000" y2="266" class="line" />
+  <line x1="950" y1="376" x2="1000" y2="266" class="line" />
+  <line x1="950" y1="506" x2="1000" y2="266" class="line" />
+  <line x1="950" y1="376" x2="1000" y2="396" class="line" />
+  <line x1="950" y1="506" x2="1000" y2="396" class="line" />
+
+  <text x="600" y="720" text-anchor="middle" class="small">RF-DETR Nano is the default detector. RT-DETRv2 is optional and requires separate dependencies.</text>
+</svg>

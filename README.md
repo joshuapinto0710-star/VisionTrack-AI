@@ -73,6 +73,51 @@ flowchart TD
     G --> H[AI consensus pseudo-labels]
 ```
 
+## Screenshots
+
+The following screenshots were captured from the running Streamlit application.
+
+### Dashboard overview
+![Dashboard overview](docs/assets/screenshots/01-overview.png)
+
+### Image detection
+![Image detection](docs/assets/screenshots/02-image-detection.png)
+
+### Video detection
+![Video detection](docs/assets/screenshots/03-video-detection.png)
+
+### Tracking and counting
+![Tracking and counting](docs/assets/screenshots/04-tracking-counting.png)
+
+### Analytics
+![Analytics](docs/assets/screenshots/05-analytics.png)
+
+### Live RTSP camera
+![Live RTSP camera](docs/assets/screenshots/06-live-rtsp-camera.png)
+
+### Model comparison
+![Model comparison](docs/assets/screenshots/07-model-comparison.png)
+
+### Autonomous annotation results
+![Autonomous annotation results](docs/assets/screenshots/08-autonomous-annotation-results.png)
+
+### Evaluation and performance reports
+![Evaluation and performance reports](docs/assets/screenshots/09-evaluation-performance-reports.png)
+
+### Export centre
+![Export centre](docs/assets/screenshots/10-export-centre.png)
+
+## Architecture diagram
+
+![VisionTrack AI architecture](docs/assets/architecture/visiontrack-architecture.svg)
+
+## Demonstration
+
+A storyboard for a professional demonstration is available at
+`docs/assets/demo/DEMO_STORYBOARD.md`. It describes the real application
+workflow without fabricating results. A recorded walkthrough can be added
+to `docs/assets/demo/` after capture.
+
 ## Project structure
 
 ```text
@@ -83,7 +128,14 @@ VisionTrack-AI/
 ├── dashboard/
 │   ├── components.py              # Reusable Streamlit UI components
 │   └── visualizations.py          # Plotly chart builders
+├── .github/
+│   └── workflows/
+│       └── ci.yml                 # GitHub Actions CI workflow
 ├── docs/
+│   ├── assets/
+│   │   ├── architecture/         # Architecture diagrams
+│   │   ├── demo/                 # Demonstration storyboard
+│   │   └── screenshots/          # Dashboard screenshots
 │   ├── FINAL_PROJECT_REPORT.md    # Final technical report
 │   ├── ground_truth.md            # Ground-truth annotation format
 │   ├── licenses/                  # Third-party license texts
@@ -450,23 +502,6 @@ Detection and tracking metrics such as precision, recall, F1, AP, mAP, MOTA, MOT
 and IDF1 require appropriate labelled ground-truth data. Missing metrics are not
 treated as zero or fabricated. Synthetic test results are not real-world accuracy
 results.
-
-## Screenshots
-
-The screenshots in `docs/screenshots/` show the dashboard. Some were captured
-before the RF-DETR migration. Refresh them after UI changes.
-
-Overview:
-
-![Overview](docs/screenshots/overview.png)
-
-Image detection:
-
-![Image detection](docs/screenshots/image-detection.png)
-
-Video analytics:
-
-![Video analytics](docs/screenshots/video-analytics.png)
 
 ## CPU benchmark results
 
