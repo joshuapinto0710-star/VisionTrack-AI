@@ -270,3 +270,61 @@ def test_tracker_temporary_missed_detection_recovers(settings: Settings) -> None
 
     assert len(third) == 1
     assert third[0].track_id == first[0].track_id
+
+
+def test_tracker_frame_rate_scales_lost_buffer(settings: Settings) -> None:
+    fast = Tracker(settings, frame_rate=5)  # scaled lost buffer: 5 frames
+    first = fast.update([make_detection(x1=10, y1=10, x2=40, y2=40)])
+    for _ in range(6):  # more than the scaled buffer of 5 frames
+        fast.update([])
+    fast.update([make_detection(x1=12, y1=12, x2=42, y2=42)])  # new tentative track
+    after = fast.update([make_detection(x1=12, y1=12, x2=42, y2=42)])
+    assert first[0].track_id != after[0].track_id
+
+    slow = Tracker(settings, frame_rate=30)
+    first_slow = slow.update([make_detection(x1=10, y1=10, x2=40, y2=40)])
+    for _ in range(6):  # inside the 30-frame buffer
+        slow.update([])
+    after_slow = slow.update([make_detection(x1=12, y1=12, x2=42, y2=42)])
+    assert after_slow[0].track_id == first_slow[0].track_id
+
+
+def test_tracker_frame_rate_for_25_fps_buffer(settings: Settings) -> None:
+    tracker = Tracker(settings, frame_rate=25)
+    assert tracker._byte_tracker.max_time_lost == 25
+    tracker.close()
+    # reset keeps the frame rate
+    tracker2 = Tracker(settings, frame_rate=15)
+    tracker2.reset()
+    assert tracker2._byte_tracker.max_time_lost == 15
+
+
+def test_tracker_invalid_frame_rate(settings: Settings) -> None:
+    with pytest.raises(ConfigurationError):
+        Tracker(settings, frame_rate=0)
+    with pytest.raises(ConfigurationError):
+        Tracker(settings, frame_rate=True)  # type: ignore[arg-type]
+
+
+def test_tracker_new_object_at_new_position_gets_new_id(settings: Settings) -> None:
+    tracker = Tracker(settings)
+    first = tracker.update([make_detection(x1=10, y1=10, x2=40, y2=40)])
+    for _ in range(35):  # old track is removed after the buffer expires
+        tracker.update([])
+    tracker.update([make_detection(x1=300, y1=300, x2=340, y2=340)])  # new tentative track
+    second = tracker.update([make_detection(x1=300, y1=300, x2=340, y2=340)])
+    assert second[0].track_id != first[0].track_id
+    assert second[0].track_id > first[0].track_id
+
+
+def test_tracker_duplicate_detection_does_not_create_second_track(settings: Settings) -> None:
+    tracker = Tracker(settings)
+    first = tracker.update([make_detection(x1=10, y1=10, x2=40, y2=40)])
+    second = tracker.update(
+        [
+            make_detection(x1=10, y1=10, x2=40, y2=40, confidence=0.9),
+            make_detection(x1=11, y1=11, x2=41, y2=41, confidence=0.8),
+        ]
+    )
+    assert first[0].track_id == second[0].track_id
+    assert len(second) == 1

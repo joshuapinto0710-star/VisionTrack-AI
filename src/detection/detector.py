@@ -159,6 +159,24 @@ def _labels_for_result(result: Any, count: int) -> Any:
         return [str(index) for index in range(count)]
 
 
+def _box_iou(
+    box_a: tuple[float, float, float, float],
+    box_b: tuple[float, float, float, float],
+) -> float:
+    """Return IoU for two boxes in ``(x1, y1, x2, y2)`` form."""
+    ax1, ay1, ax2, ay2 = (float(value) for value in box_a)
+    bx1, by1, bx2, by2 = (float(value) for value in box_b)
+    intersection_width = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    intersection_height = max(0.0, min(ay2, by2) - max(ay1, by1))
+    intersection = intersection_width * intersection_height
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - intersection
+    if union <= 0.0:
+        return 0.0
+    return intersection / union
+
+
 class Detector:
     """RF-DETR object detector with lazy model loading and cached inference.
 
@@ -291,8 +309,16 @@ class Detector:
             raise ProcessingError(f"Object detection failed: {exc}") from exc
         inference_ms = round((time.perf_counter() - start) * 1000.0, 2)
 
-        detections = self._extract_detections(raw_results, threshold)
         height, width = frame.shape[:2]
+        detections = self._extract_detections(raw_results, threshold, width, height)
+        if not detections:
+            target = getattr(self.settings, "target_classes", ())
+            logger.warning(
+                "RF-DETR returned 0 detections at confidence %.2f "
+                "(target classes: %s). A different threshold or class list may be needed.",
+                threshold,
+                ", ".join(str(label) for label in target) or "all",
+            )
         status = ProcessingStatus.SUCCESS if detections else ProcessingStatus.NO_DETECTIONS
         logger.debug(
             "Detected %d object(s) in %.2f ms on %s",
@@ -315,9 +341,16 @@ class Detector:
         self,
         raw_results: Any,
         threshold: float,
+        width: int,
+        height: int,
     ) -> tuple[Detection, ...]:
-        """Convert RF-DETR detections into sorted project Detection objects."""
+        """Convert RF-DETR detections into sorted, clipped Detection objects."""
         results = raw_results if isinstance(raw_results, (list, tuple)) else [raw_results]
+        target_classes = {
+            str(label).strip().lower()
+            for label in getattr(self.settings, "target_classes", ())
+            if str(label).strip()
+        }
         detections: list[Detection] = []
         for result in results:
             if result is None:
@@ -335,11 +368,22 @@ class Detector:
                 if score < threshold:
                     continue
                 class_id = int(class_value)
-                x1, y1, x2, y2 = (float(value) for value in coords)
+                raw_x1, raw_y1, raw_x2, raw_y2 = (float(value) for value in coords)
+                # RF-DETR can return boxes slightly outside the frame. Clip them
+                # to the image and drop degenerate boxes, as RT-DETRv2 does.
+                x1 = min(max(raw_x1, 0.0), float(width))
+                y1 = min(max(raw_y1, 0.0), float(height))
+                x2 = min(max(raw_x2, 0.0), float(width))
+                y2 = min(max(raw_y2, 0.0), float(height))
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                label = _resolve_label(labels, class_id, index, len(xyxy))
+                if target_classes and str(label).strip().lower() not in target_classes:
+                    continue
                 detections.append(
                     Detection(
                         class_id=class_id,
-                        label=_resolve_label(labels, class_id, index, len(xyxy)),
+                        label=label,
                         confidence=score,
                         x1=x1,
                         y1=y1,
@@ -348,4 +392,16 @@ class Detector:
                     )
                 )
         detections.sort(key=lambda item: item.confidence, reverse=True)
-        return tuple(detections)
+        # RF-DETR can return overlapping duplicate boxes. Class-aware NMS at
+        # IoU 0.70 removes redundant duplicates without suppressing genuine
+        # neighbouring objects; this matches the measured Phase 3 result.
+        kept: list[Detection] = []
+        for detection in detections:
+            if any(
+                existing.class_id == detection.class_id
+                and _box_iou(existing.box, detection.box) >= 0.70
+                for existing in kept
+            ):
+                continue
+            kept.append(detection)
+        return tuple(kept)

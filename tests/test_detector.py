@@ -437,6 +437,23 @@ def test_default_model_factory_not_called_during_init(tmp_path: Path) -> None:
         detector.detect(make_frame())
 
 
+def test_out_of_bounds_boxes_are_clipped_and_degenerate_boxes_dropped(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    result_obj = single_result(
+        boxes=[(-5.0, -10.0, 130.0, 90.0), (10.0, 10.0, 10.0, 20.0), (5.0, 5.0, 15.0, 25.0)],
+        confidences=[0.9, 0.85, 0.8],
+        classes=[0, 0, 2],
+    )
+    detector = Detector(settings, model_factory=FactorySpy(FakeModel([result_obj])))
+
+    result = detector.detect(make_frame(80, 120))
+
+    assert result.total_detections == 2
+    clipped = result.detections[0]
+    assert clipped.box == (0.0, 0.0, 120.0, 80.0)
+    assert result.detections[1].box == (5.0, 5.0, 15.0, 25.0)
+
+
 def test_result_model_name_uses_configured_model_path(tmp_path: Path) -> None:
     models_dir = tmp_path / "models"
     models_dir.mkdir()

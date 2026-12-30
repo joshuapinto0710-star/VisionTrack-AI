@@ -69,7 +69,7 @@ class TrackingSettings:
 
     track_high_thresh: float = 0.5
     track_low_thresh: float = 0.1
-    new_track_thresh: float = 0.6
+    new_track_thresh: float = 0.35
     track_buffer: int = 30
     match_thresh: float = 0.8
     frame_rate: int = 30
@@ -133,6 +133,10 @@ class Settings:
     )
     rtdetr_confidence_threshold: float = 0.5
     rtdetr_allowed_classes: tuple[str, ...] = ("person", "car")
+    # Optional explicit target classes for the road-user application. Empty means
+    # keep all classes returned by the detector. Set VT_TARGET_CLASSES=person,car,...
+    # to keep only those labels (for example to drop browser-UI false positives).
+    target_classes: tuple[str, ...] = ()
     image_formats: tuple[str, ...] = field(default_factory=lambda: IMAGE_FORMATS)
     video_formats: tuple[str, ...] = field(default_factory=lambda: VIDEO_FORMATS)
     project_root: Path = PROJECT_ROOT
@@ -221,6 +225,11 @@ class Settings:
             )
         if not self.rtdetr_allowed_classes:
             raise ConfigurationError("rtdetr_allowed_classes must not be empty")
+        for label in self.target_classes:
+            if not isinstance(label, str) or not label.strip():
+                raise ConfigurationError(
+                    f"target_classes entries must be non-empty strings, got {label!r}"
+                )
         self.tracking.validate()
         self.logging.validate()
 
@@ -263,7 +272,7 @@ class Settings:
         tracking = TrackingSettings(
             track_high_thresh=get_float("VT_TRACK_HIGH_THRESH", 0.5),
             track_low_thresh=get_float("VT_TRACK_LOW_THRESH", 0.1),
-            new_track_thresh=get_float("VT_NEW_TRACK_THRESH", 0.6),
+            new_track_thresh=get_float("VT_NEW_TRACK_THRESH", 0.35),
             track_buffer=get_int("VT_TRACK_BUFFER", 30),
             match_thresh=get_float("VT_MATCH_THRESH", 0.8),
             frame_rate=get_int("VT_FRAME_RATE", 30),
@@ -281,6 +290,10 @@ class Settings:
         rtdetr_allowed_raw = get("VT_RTDETR_ALLOWED_CLASSES", "person,car") or "person,car"
         rtdetr_allowed_classes = tuple(
             item.strip() for item in rtdetr_allowed_raw.split(",") if item.strip()
+        )
+        target_raw = get("VT_TARGET_CLASSES", "") or ""
+        target_classes = tuple(
+            item.strip().lower() for item in target_raw.split(",") if item.strip()
         )
         settings = cls(
             model_name=get("VT_MODEL_NAME", "rf-detr-nano.pth") or "rf-detr-nano.pth",
@@ -306,6 +319,7 @@ class Settings:
             ),
             rtdetr_confidence_threshold=get_float("VT_RTDETR_CONFIDENCE_THRESHOLD", 0.5),
             rtdetr_allowed_classes=rtdetr_allowed_classes or ("person", "car"),
+            target_classes=target_classes,
             project_root=root,
             data_dir=_resolve_path(get("VT_DATA_DIR", "data") or "data", root),
             outputs_dir=_resolve_path(get("VT_OUTPUT_DIR", "outputs") or "outputs", root),
@@ -343,6 +357,8 @@ def format_settings_summary(settings: Settings) -> dict[str, Any]:
         "device": settings.device,
         "confidence_threshold": settings.confidence_threshold,
         "iou_threshold": settings.iou_threshold,
+        "detector_backend": settings.detector_backend,
+        "target_classes": list(settings.target_classes),
         "outputs_dir": str(settings.outputs_dir),
         "log_file": str(settings.log_file),
         "log_level": settings.logging.level,

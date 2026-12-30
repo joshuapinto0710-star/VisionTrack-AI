@@ -15,7 +15,7 @@ import numpy as np
 from config.settings import Settings, load_settings
 from src.detection.detector import Detection
 from src.detection.preprocessing import validate_frame
-from src.exceptions import ProcessingError, ValidationError
+from src.exceptions import ConfigurationError, ProcessingError, ValidationError
 from src.logging_utils import get_logger
 from src.tracking.bytetrack import ByteTrackDetection, ByteTrackTracker
 
@@ -39,16 +39,28 @@ class Track:
 
 
 class Tracker:
-    """Standalone ByteTrack wrapper with persistent IDs and CPU-friendly operation."""
+    """Standalone ByteTrack wrapper with persistent IDs and CPU-friendly operation.
+
+    ``frame_rate`` sets the frame rate used to scale the lost-track buffer
+    (``track_buffer`` is defined in frames at 30 FPS). When it is ``None``,
+    ``settings.tracking.frame_rate`` is used. Pass the video frame rate when
+    it is known so the lost buffer keeps the same time length.
+    """
 
     def __init__(
         self,
         settings: Settings | None = None,
         *,
         byte_tracker: Any | None = None,
+        frame_rate: int | None = None,
     ) -> None:
         self.settings = settings or load_settings()
         self.settings.validate()
+        if frame_rate is not None:
+            if isinstance(frame_rate, bool) or int(frame_rate) < 1:
+                raise ConfigurationError(f"frame_rate must be at least 1, got {frame_rate!r}")
+            frame_rate = int(frame_rate)
+        self._frame_rate = frame_rate
         self._byte_tracker = byte_tracker or self._create_byte_tracker()
         self._tracks: dict[int, Track] = {}
         self._frame_id = 0
@@ -64,6 +76,30 @@ class Tracker:
         """Return all tracks known to this tracker."""
         return list(self._tracks.values())
 
+    def diagnostics(self) -> dict[str, Any]:
+        """Return tracker counters and the distribution of track lifetimes.
+
+        New tracks are tentative until the next matched frame, except on the
+        global first frame where new tracks activate immediately. All tracks in
+        ``tracks`` therefore have at least 1 hit.
+        """
+        stats: dict[str, Any] = {}
+        getter = getattr(self._byte_tracker, "diagnostics", None)
+        if callable(getter):
+            stats.update(getter())
+        hits = [int(track.hits) for track in self._tracks.values()]
+        stats.update(
+            {
+                "tracks_confirmed": len(hits),
+                "tracks_hits_2_4": sum(1 for value in hits if 2 <= value <= 4),
+                "tracks_hits_5_29": sum(1 for value in hits if 5 <= value <= 29),
+                "tracks_hits_30_plus": sum(1 for value in hits if value >= 30),
+                "max_track_hits": max(hits, default=0),
+                "mean_track_hits": round(sum(hits) / len(hits), 2) if hits else 0.0,
+            }
+        )
+        return stats
+
     def _create_byte_tracker(self) -> ByteTrackTracker:
         tracking = self.settings.tracking
         try:
@@ -73,7 +109,7 @@ class Tracker:
                 new_track_thresh=tracking.new_track_thresh,
                 track_buffer=tracking.track_buffer,
                 match_thresh=tracking.match_thresh,
-                frame_rate=tracking.frame_rate,
+                frame_rate=(tracking.frame_rate if self._frame_rate is None else self._frame_rate),
             )
         except Exception as exc:
             raise ProcessingError(f"Cannot initialize ByteTrack: {exc}") from exc

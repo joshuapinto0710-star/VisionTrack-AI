@@ -13,6 +13,7 @@ Algorithm attribution:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -452,13 +453,17 @@ class ByteTrackTracker:
         *,
         track_high_thresh: float = 0.5,
         track_low_thresh: float = 0.1,
-        new_track_thresh: float = 0.6,
+        new_track_thresh: float = 0.35,
         track_buffer: int = 30,
         match_thresh: float = 0.8,
         frame_rate: int = 30,
     ) -> None:
         self.track_high_thresh = float(track_high_thresh)
         self.track_low_thresh = float(track_low_thresh)
+        # Minimum confidence for a detection to start a tentative track.
+        # ``new_track_thresh`` may be below ``track_high_thresh`` so that stable
+        # lower-confidence objects can be tracked; such tentative tracks still
+        # need a second matching detection before they are reported.
         self.new_track_thresh = float(new_track_thresh)
         self.match_thresh = float(match_thresh)
         self.frame_rate = int(frame_rate)
@@ -468,6 +473,29 @@ class ByteTrackTracker:
         self.tracked_stracks: list[_STrack] = []
         self.lost_stracks: list[_STrack] = []
         self.removed_stracks: list[_STrack] = []
+        self.stats: dict[str, int] = {}
+        self._reset_stats()
+
+    def _reset_stats(self) -> None:
+        self.stats = {
+            "frames": 0,
+            "detections_total": 0,
+            "detections_high": 0,
+            "detections_low": 0,
+            "detections_below_low": 0,
+            "tracks_created": 0,
+            "tracks_activated": 0,
+            "tracks_lost": 0,
+            "tracks_refound": 0,
+            "tracks_removed": 0,
+            "tentative_removed": 0,
+            "duplicates_removed": 0,
+            "detections_invalid": 0,
+        }
+
+    def diagnostics(self) -> dict[str, int]:
+        """Return a copy of the cumulative tracker counters."""
+        return dict(self.stats)
 
     def _next_track_id(self) -> int:
         self._next_id += 1
@@ -479,6 +507,14 @@ class ByteTrackTracker:
         self.tracked_stracks = []
         self.lost_stracks = []
         self.removed_stracks = []
+        self._reset_stats()
+
+    @staticmethod
+    def _is_valid_detection(det: ByteTrackDetection) -> bool:
+        values = (det.x1, det.y1, det.x2, det.y2, det.confidence)
+        if not all(math.isfinite(float(value)) for value in values):
+            return False
+        return det.x2 > det.x1 and det.y2 > det.y1 and det.confidence >= 0.0
 
     def update(self, detections: list[ByteTrackDetection]) -> list[ByteTrackOutput]:
         self.frame_id += 1
@@ -487,12 +523,22 @@ class ByteTrackTracker:
         lost_now: list[_STrack] = []
         removed_now: list[_STrack] = []
 
+        valid_detections = [det for det in detections if self._is_valid_detection(det)]
+        self.stats["detections_invalid"] += len(detections) - len(valid_detections)
+        detections = valid_detections
         high_detections = [det for det in detections if det.confidence >= self.track_high_thresh]
         low_detections = [
             det
             for det in detections
-            if self.track_low_thresh < det.confidence < self.track_high_thresh
+            if self.track_low_thresh <= det.confidence < self.track_high_thresh
         ]
+        self.stats["frames"] += 1
+        self.stats["detections_total"] += len(detections)
+        self.stats["detections_high"] += len(high_detections)
+        self.stats["detections_low"] += len(low_detections)
+        self.stats["detections_below_low"] += (
+            len(detections) - len(high_detections) - len(low_detections)
+        )
         high_stracks = [_STrack(det) for det in high_detections]
         low_stracks = [_STrack(det) for det in low_detections]
 
@@ -514,6 +560,7 @@ class ByteTrackTracker:
             else:
                 track.reactivate(detection, self.frame_id)
                 refound.append(track)
+                self.stats["tracks_refound"] += 1
 
         remaining_tracked = [
             pooled[int(index)]
@@ -521,7 +568,7 @@ class ByteTrackTracker:
             if pooled[int(index)].state == TrackState.TRACKED
         ]
         distances = _iou_distance(remaining_tracked, low_stracks)
-        matches, unmatched_remaining, _unmatched_low = _linear_assignment(distances, 0.5)
+        matches, unmatched_remaining, unmatched_low = _linear_assignment(distances, 0.5)
         for track_index, detection_index in matches:
             track = remaining_tracked[int(track_index)]
             detection = low_stracks[int(detection_index)]
@@ -531,32 +578,48 @@ class ByteTrackTracker:
             else:
                 track.reactivate(detection, self.frame_id)
                 refound.append(track)
+                self.stats["tracks_refound"] += 1
         for index in unmatched_remaining:
             track = remaining_tracked[int(index)]
             if track.state != TrackState.LOST:
                 track.mark_lost()
                 lost_now.append(track)
+                self.stats["tracks_lost"] += 1
 
         remaining_high = [high_stracks[int(index)] for index in unmatched_high]
-        distances = _iou_distance(unconfirmed, remaining_high)
-        distances = _fuse_score(distances, remaining_high)
-        matches, unmatched_unconfirmed, unmatched_remaining_high = _linear_assignment(
-            distances, 0.7
+        # A tentative track can be confirmed by any unused detection at or above
+        # the new-track threshold, including lower-confidence detections when
+        # new_track_thresh < track_high_thresh.
+        init_low = [
+            low_stracks[int(index)]
+            for index in unmatched_low
+            if low_stracks[int(index)].score >= self.new_track_thresh
+        ]
+        confirmation_pool = sorted(
+            remaining_high + init_low, key=lambda item: item.score, reverse=True
         )
+        distances = _iou_distance(unconfirmed, confirmation_pool)
+        distances = _fuse_score(distances, confirmation_pool)
+        matches, unmatched_unconfirmed, unmatched_confirmation = _linear_assignment(distances, 0.7)
         for track_index, detection_index in matches:
             track = unconfirmed[int(track_index)]
-            detection = remaining_high[int(detection_index)]
+            detection = confirmation_pool[int(detection_index)]
             track.update(detection, self.frame_id)
             activated.append(track)
+            if track.is_activated:
+                self.stats["tracks_activated"] += 1
         for index in unmatched_unconfirmed:
             track = unconfirmed[int(index)]
             track.mark_removed()
             removed_now.append(track)
+            self.stats["tentative_removed"] += 1
 
-        for index in unmatched_remaining_high:
-            detection = remaining_high[int(index)]
-            if detection.score < self.new_track_thresh:
-                continue
+        init_candidates = [
+            confirmation_pool[int(index)]
+            for index in unmatched_confirmation
+            if confirmation_pool[int(index)].score >= self.new_track_thresh
+        ]
+        for detection in init_candidates:
             track = _STrack(
                 ByteTrackDetection(
                     x1=float(detection.tlbr[0]),
@@ -570,20 +633,28 @@ class ByteTrackTracker:
             )
             track.activate(self.frame_id, self._next_track_id())
             activated.append(track)
+            self.stats["tracks_created"] += 1
+            if track.is_activated:
+                self.stats["tracks_activated"] += 1
 
         for track in self.lost_stracks:
             if self.frame_id - track.frame_id > self.max_time_lost:
                 track.mark_removed()
                 removed_now.append(track)
+                self.stats["tracks_removed"] += 1
 
         tracked = [track for track in self.tracked_stracks if track.state == TrackState.TRACKED]
         tracked = _joint_stracks(tracked, activated)
         tracked = _joint_stracks(tracked, refound)
         lost = _sub_stracks(self.lost_stracks, tracked)
         lost.extend(lost_now)
-        lost = _sub_stracks(lost, self.removed_stracks)
+        # Drop tracks removed in this frame before the next update, so a removed
+        # track cannot be revived by a detection one frame later.
+        lost = _sub_stracks(lost, removed_now)
         self.removed_stracks.extend(removed_now)
+        before_dedup = len(tracked) + len(lost)
         tracked, lost = _remove_duplicates(tracked, lost)
+        self.stats["duplicates_removed"] += before_dedup - (len(tracked) + len(lost))
         self.tracked_stracks = tracked
         self.lost_stracks = lost
 

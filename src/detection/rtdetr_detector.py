@@ -172,6 +172,19 @@ class RTDetrDetector:
         inference_ms = round((time.perf_counter() - start) * 1000.0, 2)
 
         detections = self._extract_detections(raw_results, threshold, width, height)
+        if not detections:
+            raw_count = self._count_raw_candidates(raw_results, threshold)
+            allowed = getattr(self.settings, "target_classes", ()) or getattr(
+                self.settings, "rtdetr_allowed_classes", ()
+            )
+            logger.warning(
+                "RT-DETRv2 returned 0 detections at confidence %.2f "
+                "(%d raw boxes at or above the threshold before the class filter; "
+                "allowed classes: %s). A different threshold or class list may be needed.",
+                threshold,
+                raw_count,
+                ", ".join(str(label) for label in allowed) or "all",
+            )
         status = ProcessingStatus.SUCCESS if detections else ProcessingStatus.NO_DETECTIONS
         return DetectionResult(
             image_path=resolved_source,
@@ -183,6 +196,16 @@ class RTDetrDetector:
             device="cpu",
             status=status,
         )
+
+    @staticmethod
+    def _count_raw_candidates(raw_results: Any, threshold: float) -> int:
+        """Count boxes at or above the threshold before the class filter."""
+        results = raw_results if isinstance(raw_results, (list, tuple)) else [raw_results]
+        if not results:
+            return 0
+        result = results[0]
+        scores = result.get("scores", []) if hasattr(result, "get") else result["scores"]
+        return sum(1 for value in scores if float(value) >= threshold)
 
     def _extract_detections(
         self,
@@ -199,7 +222,19 @@ class RTDetrDetector:
         scores = get_result("scores", []) if get_result is not None else result["scores"]
         labels = result.get("labels", []) if hasattr(result, "get") else result["labels"]
         boxes = result.get("boxes", []) if hasattr(result, "get") else result["boxes"]
-        allowed = set(getattr(self.settings, "rtdetr_allowed_classes", ("person", "car")))
+        target_classes = {
+            str(label).strip().lower()
+            for label in getattr(self.settings, "target_classes", ())
+            if str(label).strip()
+        }
+        allowed = (
+            target_classes
+            if target_classes
+            else {
+                str(label).strip().lower()
+                for label in getattr(self.settings, "rtdetr_allowed_classes", ("person", "car"))
+            }
+        )
         id2label = getattr(self._loaded_model.model.config, "id2label", {})
         detections: list[Detection] = []
         for score_value, label_value, box in zip(scores, labels, boxes, strict=False):
@@ -208,7 +243,7 @@ class RTDetrDetector:
                 continue
             class_id = int(label_value)
             label = str(id2label.get(class_id, class_id))
-            if allowed and label not in allowed:
+            if allowed and label.strip().lower() not in allowed:
                 continue
             x1, y1, x2, y2 = (float(value) for value in box.tolist())
             x1 = min(max(x1, 0.0), float(width))

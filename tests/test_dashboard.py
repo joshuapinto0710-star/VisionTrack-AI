@@ -130,6 +130,34 @@ def test_missing_evaluation_reports(settings: Settings) -> None:
     assert isinstance(reports, list)
 
 
+def test_apply_dashboard_overrides_for_detector_and_confidence(settings: Settings) -> None:
+    import app
+
+    updated = app.apply_dashboard_overrides(
+        settings,
+        detector_choice="RT-DETRv2 R18 (optional)",
+        confidence_threshold=0.4,
+    )
+    assert updated.detector_backend == "rtdetr"
+    assert updated.confidence_threshold == pytest.approx(0.4)
+    assert updated.rtdetr_confidence_threshold == pytest.approx(0.4)
+
+    default = app.apply_dashboard_overrides(
+        settings, detector_choice="RF-DETR Nano (default)", confidence_threshold=0.6
+    )
+    assert default.detector_backend == "rf_detr"
+    assert default.confidence_threshold == pytest.approx(0.6)
+
+
+def test_apply_dashboard_overrides_rejects_invalid_values(settings: Settings) -> None:
+    import app
+
+    with pytest.raises(ValidationError):
+        app.apply_dashboard_overrides(settings, confidence_threshold=1.5)
+    with pytest.raises(ValidationError):
+        app.apply_dashboard_overrides(settings, detector_choice="unknown")
+
+
 def test_unavailable_ground_truth_metrics() -> None:
     from src.evaluation.metrics import evaluate_detections
 
@@ -137,3 +165,44 @@ def test_unavailable_ground_truth_metrics() -> None:
     assert result.precision == 0.0
     assert result.recall == 0.0
     assert "No ground-truth" in " ".join(result.warnings)
+
+
+def test_run_video_processing_passes_counting_line_direction(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    import types
+
+    import app
+    from src.analytics.counter import CountingLine
+
+    captured: dict[str, object] = {}
+
+    def fake_process_video(path: object, **kwargs: object) -> object:
+        captured.update(kwargs)
+        return types.SimpleNamespace(output_path=None)
+
+    monkeypatch.setattr(app, "process_video", fake_process_video)
+    uploaded = UploadedFile("sample.mp4", b"not-a-real-video")
+
+    app.run_video_processing(
+        uploaded,
+        settings,
+        mode="Tracking + analytics",
+        counting_line_enabled=True,
+        line_coordinates=(0, 24, 64, 24),
+        in_side=-1,
+    )
+    line = captured.get("counting_line")
+    assert isinstance(line, CountingLine)
+    assert line.in_side == -1
+    assert line.start == (0.0, 24.0)
+    assert line.end == (64.0, 24.0)
+
+    app.run_video_processing(
+        uploaded,
+        settings,
+        mode="Tracking",
+        counting_line_enabled=True,
+        line_coordinates=(0, 24, 64, 24),
+    )
+    assert captured.get("counting_line") is None

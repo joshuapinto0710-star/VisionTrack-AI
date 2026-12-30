@@ -11,6 +11,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from src.exceptions import ValidationError
 
 _EPSILON = 1e-12
@@ -620,6 +622,22 @@ def evaluate_detections(
 
 @dataclass
 class TrackingEvaluationResult:
+    """Result of one CLEAR-MOT-style tracking evaluation.
+
+    Definitions used here:
+    - Per-frame matching is greedy by IoU on pairs with IoU >= ``iou_threshold``.
+    - MOTA = 1 - (FN + FP + ID switches) / ground-truth boxes. It can be negative.
+    - MOTP is the mean IoU of matched pairs (higher is better). This is the
+      IoU-based convention, not the average distance convention.
+    - An ID switch counts each time a matched ground-truth identity is matched
+      to a prediction ID that differs from its previous matched prediction ID.
+    - A fragment is an interior gap in a ground-truth identity's matched frames.
+    - IDF1 = 2 * IDTP / (2 * IDTP + IDFP + IDFN). IDTP is the number of matched
+      frame pairs that agree with the one-to-one identity assignment.
+      IDFN = total ground-truth boxes - IDTP and IDFP = total prediction boxes -
+      IDTP, so missed and extra boxes are penalised.
+    """
+
     iou_threshold: float
     true_positives: int = 0
     false_positives: int = 0
@@ -629,6 +647,11 @@ class TrackingEvaluationResult:
     mota: float = 0.0
     motp: float = 0.0
     idf1: float = 0.0
+    id_true_positives: int = 0
+    id_false_positives: int = 0
+    id_false_negatives: int = 0
+    id_precision: float = 0.0
+    id_recall: float = 0.0
     mostly_tracked: int = 0
     mostly_lost: int = 0
     partially_tracked: int = 0
@@ -636,6 +659,11 @@ class TrackingEvaluationResult:
     total_predictions: int = 0
     frames: int = 0
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def mean_matched_iou(self) -> float:
+        """Alias for ``motp`` (mean IoU of matched pairs)."""
+        return self.motp
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -647,7 +675,13 @@ class TrackingEvaluationResult:
             "fragments": self.fragments,
             "mota": self.mota,
             "motp": self.motp,
+            "mean_matched_iou": self.motp,
             "idf1": self.idf1,
+            "id_true_positives": self.id_true_positives,
+            "id_false_positives": self.id_false_positives,
+            "id_false_negatives": self.id_false_negatives,
+            "id_precision": self.id_precision,
+            "id_recall": self.id_recall,
             "mostly_tracked": self.mostly_tracked,
             "mostly_lost": self.mostly_lost,
             "partially_tracked": self.partially_tracked,
@@ -784,12 +818,10 @@ def evaluate_tracking(
     )
     result.motp = (sum(matched_ious) / len(matched_ious)) if matched_ious else 0.0
 
-    # IDF1 using identity overlap.
-    gt_id_counts: dict[Any, int] = defaultdict(int)
-    pred_id_counts: dict[Any, int] = defaultdict(int)
+    # IDF1 using identity overlap. Pair counts come from the same per-frame
+    # IoU matches used above. IDFN and IDFP include every ground-truth and
+    # prediction box, including boxes that were never matched spatially.
     pair_counts: dict[tuple[Any, Any], int] = defaultdict(int)
-    # Recompute pair counts across frames.
-    previous_gt_to_pred = {}
     for _frame_index, (gt_items, pred_items) in enumerate(
         zip(gt_frames, pred_frames, strict=False)
     ):
@@ -813,26 +845,65 @@ def evaluate_tracking(
             pred_id = pred_norm[pi][0]
             if gt_id is not None and pred_id is not None:
                 pair_counts[(gt_id, pred_id)] += 1
-                gt_id_counts[gt_id] += 1
-                pred_id_counts[pred_id] += 1
 
-    # Greedy identity matching.
-    sorted_pairs = sorted(pair_counts.items(), key=lambda item: item[1], reverse=True)
-    matched_gt_ids: set[Any] = set()
-    matched_pred_ids: set[Any] = set()
-    idtp = 0
-    for (gt_id, pred_id), count in sorted_pairs:
-        if gt_id in matched_gt_ids or pred_id in matched_pred_ids:
-            continue
-        matched_gt_ids.add(gt_id)
-        matched_pred_ids.add(pred_id)
-        idtp += count
-
-    idfn = sum(gt_id_counts.values()) - idtp
-    idfp = sum(pred_id_counts.values()) - idtp
-    result.idf1 = (2 * idtp / (2 * idtp + idfp + idfn)) if (2 * idtp + idfp + idfn) > 0 else 0.0
+    idtp = _assign_identities(pair_counts)
+    idfn = total_gt - idtp
+    idfp = total_pred - idtp
+    denominator = 2 * idtp + idfp + idfn
+    result.id_true_positives = idtp
+    result.id_false_positives = idfp
+    result.id_false_negatives = idfn
+    result.id_precision = idtp / (idtp + idfp) if (idtp + idfp) > 0 else 0.0
+    result.id_recall = idtp / (idtp + idfn) if (idtp + idfn) > 0 else 0.0
+    result.idf1 = (2 * idtp / denominator) if denominator > 0 else 0.0
+    if total_gt > 0 and idtp < total_gt:
+        warnings.append(
+            f"Identity coverage is {idtp}/{total_gt} ground-truth boxes; IDF1 is low "
+            "and must not be read as identity accuracy on its own."
+        )
     result.warnings = warnings
     return result
+
+
+def _assign_identities(pair_counts: Mapping[tuple[Any, Any], int]) -> int:
+    """Return the maximum total identity overlap for a one-to-one ID assignment.
+
+    Uses the Hungarian algorithm when SciPy is available and falls back to a
+    greedy assignment otherwise. Identities without any matched frame get zero
+    overlap; the assignment maximises IDTP.
+    """
+    if not pair_counts:
+        return 0
+    gt_ids: list[Any] = []
+    pred_ids: list[Any] = []
+    for gt_id, pred_id in pair_counts:
+        if gt_id not in gt_ids:
+            gt_ids.append(gt_id)
+        if pred_id not in pred_ids:
+            pred_ids.append(pred_id)
+    matrix = np.zeros((len(gt_ids), len(pred_ids)), dtype=np.float64)
+    gt_index = {gt_id: index for index, gt_id in enumerate(gt_ids)}
+    pred_index = {pred_id: index for index, pred_id in enumerate(pred_ids)}
+    for (gt_id, pred_id), count in pair_counts.items():
+        matrix[gt_index[gt_id], pred_index[pred_id]] = float(count)
+    try:
+        from scipy.optimize import linear_sum_assignment
+
+        rows, cols = linear_sum_assignment(-matrix)
+        return int(sum(int(matrix[row, col]) for row, col in zip(rows, cols, strict=True)))
+    except ImportError:
+        pass
+    sorted_pairs = sorted(pair_counts.items(), key=lambda item: item[1], reverse=True)
+    used_gt: set[Any] = set()
+    used_pred: set[Any] = set()
+    idtp = 0
+    for (gt_id, pred_id), count in sorted_pairs:
+        if gt_id in used_gt or pred_id in used_pred:
+            continue
+        used_gt.add(gt_id)
+        used_pred.add(pred_id)
+        idtp += count
+    return int(idtp)
 
 
 # Aliases for likely names.

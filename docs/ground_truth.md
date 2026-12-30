@@ -93,6 +93,49 @@ counting_summary = counting_ground_truth(ground_truth)
 
 Counting has no standard metric helper in this project yet. Compare `counting_summary` with pipeline counts manually and record differences as errors.
 
+## Sampled ground-truth validation dataset (100 frames)
+
+A manageable, statistically sensible validation set is created by
+`scripts/sample_ground_truth_frames.py`. The script:
+
+- selects 25 frames from each of the four videos in `data/evaluation videos/`
+- uses reproducible stratified temporal sampling across each video duration
+- uses a fixed random seed (2026) documented in the manifest
+- avoids nearly identical neighbouring frames by enforcing a minimum frame gap
+  (relaxed only when the video is too short)
+- stores frames under `evaluation/.../annotation/verified_review/frames/`
+- stores RF-DETR AI suggestions under `.../verified_review/ai_suggestions/`
+- initialises `.../verified_review/sampled_review_state.json`
+
+Human review is no longer part of the active workflow. Historical sampled review
+files are preserved, but autonomous AI consensus annotations are generated under
+`annotation/autonomous/`. Each frame is shown one at a time. AI
+proposals are suggestions only. The reviewer can approve, correct, reject,
+add missed objects, or mark objects uncertain. Progress is saved to
+`sampled_review_state.json`, so reviewed frames are not requested again after
+a restart.
+
+Provenance values stored per annotation:
+
+- `ai_proposal`: AI suggestion not yet reviewed
+- `human_approved`: reviewer accepted an AI suggestion unchanged
+- `human_corrected`: reviewer changed class or box
+- `human_added`: reviewer added a missed detection
+- `uncertain`: genuinely ambiguous object not forced to a decision
+
+Final verified data is exported separately (never overwriting historical
+ground truth or AI proposal files). Tracking IDF1, MOTA, and counting accuracy
+are not claimed unless identity and crossing ground truth is also verified.
+
+### Limitations
+
+- 100 frames is a small sample; metrics have wide confidence intervals.
+- Temporal sampling covers the video duration but may miss rare events.
+- AI suggestions may bias the reviewer; review carefully.
+- No identity/crossing ground truth is collected by this workflow, so tracking
+  and counting metrics remain unavailable.
+- mAP is computed only where supported by the project metrics helpers.
+
 ## Unavailable metrics
 
 If no ground truth is available, report detection, tracking, counting, MOTA, MOTP, IDF1, and related metrics as unavailable. Do not report them as zero or as measured accuracy.

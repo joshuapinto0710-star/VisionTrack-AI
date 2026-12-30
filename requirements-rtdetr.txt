@@ -1,0 +1,16 @@
+# RT-DETRv2-specific dependencies for VisionTrack AI
+#
+# Install common dependencies first:
+#   python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   python -m pip install -r requirements.txt
+#
+# Then install RT-DETRv2-specific dependencies:
+#   python -m pip install -r requirements-rtdetr.txt
+#
+# This file contains ONLY RT-DETRv2-specific packages (not already in requirements.txt).
+# Do NOT redeclare streamlit, plotly, pandas, numpy, opencv-python, etc.
+
+transformers>=4.57.0
+tokenizers>=0.22.0
+safetensors>=0.8.0
+huggingface_hub>=0.36.0

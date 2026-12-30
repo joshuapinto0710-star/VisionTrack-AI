@@ -60,6 +60,37 @@ def _side_of_line(
     return 0
 
 
+def _crossing_within_segment(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    previous: tuple[float, float],
+    current: tuple[float, float],
+) -> bool:
+    """Return True when the path ``previous -> current`` crosses the line segment.
+
+    The path must cross the infinite line between ``start`` and ``end``, and the
+    intersection point must lie between the two endpoints. A path that crosses
+    the extension of the line outside the drawn segment is not a crossing.
+    """
+    line_dx = end[0] - start[0]
+    line_dy = end[1] - start[1]
+    length_sq = line_dx * line_dx + line_dy * line_dy
+    if length_sq <= _EPSILON:
+        return False
+    previous_side = line_dx * (previous[1] - start[1]) - line_dy * (previous[0] - start[0])
+    current_side = line_dx * (current[1] - start[1]) - line_dy * (current[0] - start[0])
+    denominator = previous_side - current_side
+    if abs(denominator) <= _EPSILON:
+        return False
+    t = previous_side / denominator
+    if t < -_EPSILON or t > 1.0 + _EPSILON:
+        return False
+    intersection_x = previous[0] + t * (current[0] - previous[0])
+    intersection_y = previous[1] + t * (current[1] - previous[1])
+    v = ((intersection_x - start[0]) * line_dx + (intersection_y - start[1]) * line_dy) / length_sq
+    return -_EPSILON <= v <= 1.0 + _EPSILON
+
+
 def _track_center(track: Track) -> tuple[float, float] | None:
     box = track.last_box()
     if box is None:
@@ -110,6 +141,9 @@ class CountingLine:
         if len(args) == 1:
             kwargs.setdefault("line", args[0])
             args = ()
+        # Ensure the local line variable is set from kwargs when args are used
+        if "line" in kwargs and line is None:
+            line = kwargs["line"]
 
         resolved_start: Any = start
         resolved_end: Any = end
@@ -249,6 +283,8 @@ class CountingLine:
             return False, None
         if previous_side == current_side:
             return False, None
+        if not _crossing_within_segment(self.start, self.end, previous_point, current_point):
+            return False, None
         if previous_side < 0 < current_side:
             direction_name = "in" if self.in_side > 0 else "out"
         else:
@@ -357,13 +393,25 @@ class ObjectCounter:
             else:
                 self.counting_line = CountingLine(resolved_line)
 
+        # A counter supports one or more counting lines. Each line keeps its own
+        # side state per track, direction counts and class counts; totals are
+        # summed across lines. ``counting_line`` remains the first line for
+        # backward compatibility with single-line callers.
+        parsed_lines: list[CountingLine] = []
+        if self.counting_line is not None:
+            parsed_lines.append(self.counting_line)
         if lines is not None:
-            line_list = list(lines)
-            if line_list:
-                first = line_list[0]
-                self.counting_line = (
-                    first if isinstance(first, CountingLine) else CountingLine(first)
-                )
+            for item in list(lines):
+                parsed_lines.append(item if isinstance(item, CountingLine) else CountingLine(item))
+        self.counting_lines: list[CountingLine] = parsed_lines
+        self.counting_line = parsed_lines[0] if parsed_lines else None
+        used_labels: dict[str, int] = {}
+        self._line_labels: list[str] = []
+        for counting in parsed_lines:
+            base_label = counting.name or "counting_line"
+            count = used_labels.get(base_label, 0) + 1
+            used_labels[base_label] = count
+            self._line_labels.append(base_label if count == 1 else f"{base_label}_{count}")
 
         limit = trajectory_limit
         for candidate in (
@@ -409,14 +457,29 @@ class ObjectCounter:
         if resolved_dead_zone < 0:
             resolved_dead_zone = 0.0
         self.dead_zone = resolved_dead_zone
-        if self.counting_line is not None:
-            self.counting_line.dead_zone = self.dead_zone
+        for counting in self.counting_lines:
+            counting.dead_zone = self.dead_zone
 
         self.name = str(name)
         self._seen_track_ids: set[int] = set()
         self._track_labels: dict[int, str] = {}
         self._last_centers: dict[int, tuple[float, float]] = {}
-        self._last_sides: dict[int, int] = {}
+        self._line_states: list[dict[str, Any]] = [
+            {
+                "line": counting,
+                "last_sides": {},
+                "last_outside_centers": {},
+                "last_outside_frames": {},
+                "in": 0,
+                "out": 0,
+                "by_class": {},
+            }
+            for counting in self.counting_lines
+        ]
+        self._video: str | None = None
+        self._source_fps: float | None = None
+        self._last_source_frame: int | None = None
+        self._last_timestamp: float | None = None
         self._trajectories: dict[int, Trajectory] = {}
         self._crossing_events: list[dict[str, Any]] = []
         self._in_count = 0
@@ -551,15 +614,71 @@ class ObjectCounter:
     def crossing_events(self) -> list[dict[str, Any]]:
         return [dict(event) for event in self._crossing_events]
 
+    @property
+    def per_line_counts(self) -> dict[str, dict[str, Any]]:
+        """Return IN/OUT totals per counting line."""
+        result: dict[str, dict[str, Any]] = {}
+        for label, state in zip(self._line_labels, self._line_states, strict=False):
+            result[label] = {
+                "in": int(state["in"]),
+                "out": int(state["out"]),
+                "total": int(state["in"]) + int(state["out"]),
+                "by_class": {
+                    class_label: {
+                        "in": int(values.get("in", 0)),
+                        "out": int(values.get("out", 0)),
+                        "total": int(values.get("in", 0)) + int(values.get("out", 0)),
+                    }
+                    for class_label, values in state["by_class"].items()
+                },
+            }
+        return result
+
+    @property
+    def crossings_by_line(self) -> dict[str, dict[str, Any]]:
+        return self.per_line_counts
+
     # ------------------------------------------------------------------ #
     # Updates
     # ------------------------------------------------------------------ #
-    def update(self, tracks: Any = None) -> ObjectCounter:
-        return self.process(tracks)
+    def update(self, tracks: Any = None, **context: Any) -> ObjectCounter:
+        return self.process(tracks, **context)
 
-    def process(self, tracks: Any = None) -> ObjectCounter:
+    def process(
+        self,
+        tracks: Any = None,
+        *,
+        frame_number: int | None = None,
+        timestamp_seconds: float | None = None,
+        video: str | None = None,
+        fps: float | None = None,
+    ) -> ObjectCounter:
+        """Update counts with the tracks of one frame.
+
+        Optional context (``frame_number``, ``timestamp_seconds``, ``video``,
+        ``fps``) is stored with crossing events so each event can be traced back
+        to the source video, frame and time. It does not change counting logic.
+        """
         track_list = self._coerce_tracks(tracks)
         self._frame_count += 1
+        if video is not None:
+            self._video = str(video)
+        if fps is not None and float(fps) > 0:
+            self._source_fps = float(fps)
+        if frame_number is not None:
+            source_frame = int(frame_number)
+        elif self._last_source_frame is not None:
+            source_frame = self._last_source_frame + 1
+        else:
+            source_frame = self._frame_count - 1
+        self._last_source_frame = source_frame
+        if timestamp_seconds is not None:
+            resolved_timestamp: float | None = float(timestamp_seconds)
+        elif self._source_fps:
+            resolved_timestamp = source_frame / self._source_fps
+        else:
+            resolved_timestamp = None
+        self._last_timestamp = resolved_timestamp
         for track in track_list:
             track_id = _track_id(track)
             label = _track_label(track)
@@ -577,47 +696,100 @@ class ObjectCounter:
             trajectory.label = label
             trajectory.append(center, self.trajectory_limit)
 
-            if self.counting_line is not None:
-                previous_side = int(self._last_sides.get(track_id, 0))
-                current_side = int(self.counting_line.side(center))
+            for state in self._line_states:
+                counting_line = state["line"]
+                last_sides = state["last_sides"]
+                last_outside_centers = state["last_outside_centers"]
+                last_outside_frames = state["last_outside_frames"]
+                previous_side = int(last_sides.get(track_id, 0))
+                current_side = int(counting_line.side(center))
                 if self.dead_zone > 0:
                     try:
-                        if abs(self.counting_line.signed_distance(center)) < self.dead_zone:
+                        if abs(counting_line.signed_distance(center)) < self.dead_zone:
                             current_side = 0
                     except Exception:
                         pass
                 if current_side != 0:
-                    if previous_side not in (0,) and previous_side != current_side:
+                    previous_outside_center = last_outside_centers.get(track_id, center)
+                    if (
+                        previous_side != 0
+                        and previous_side != current_side
+                        and _crossing_within_segment(
+                            counting_line.start,
+                            counting_line.end,
+                            previous_outside_center,
+                            center,
+                        )
+                    ):
                         if previous_side < 0 < current_side:
-                            direction = "in" if self.counting_line.in_side > 0 else "out"
+                            direction = "in" if counting_line.in_side > 0 else "out"
                         else:
-                            direction = "out" if self.counting_line.in_side > 0 else "in"
+                            direction = "out" if counting_line.in_side > 0 else "in"
                         if direction == "in":
                             self._in_count += 1
+                            state["in"] += 1
                         else:
                             self._out_count += 1
+                            state["out"] += 1
                         class_values = self._crossings_by_class.setdefault(
                             label, {"in": 0, "out": 0}
                         )
+                        line_class_values = state["by_class"].setdefault(label, {"in": 0, "out": 0})
                         if direction == "in":
                             class_values["in"] += 1
+                            line_class_values["in"] += 1
                         else:
                             class_values["out"] += 1
-                        previous_center = self._last_centers.get(track_id, center)
+                            line_class_values["out"] += 1
+                        previous_frame = last_outside_frames.get(track_id)
+                        confidence = getattr(track, "confidence", None)
+                        try:
+                            confidence_value = (
+                                round(float(confidence), 4) if confidence is not None else None
+                            )
+                        except (TypeError, ValueError):
+                            confidence_value = None
                         self._crossing_events.append(
                             {
+                                "event_id": len(self._crossing_events) + 1,
+                                "video": self._video,
+                                "video_id": self._video,
                                 "track_id": track_id,
                                 "label": label,
                                 "direction": direction,
-                                "from": list(previous_center),
-                                "to": list(center),
+                                "counting_line_id": counting_line.name,
+                                "reference_point": "center",
+                                "event_provenance": "tracker_center_crossing",
+                                # ``from`` is the last centre outside the dead zone that
+                                # was used for the intersection test, not a dead-zone point.
+                                "from": [
+                                    float(previous_outside_center[0]),
+                                    float(previous_outside_center[1]),
+                                ],
+                                "to": [float(center[0]), float(center[1])],
                                 "frame": self._frame_count,
+                                "source_frame": source_frame,
+                                "previous_frame": previous_frame,
+                                "frame_gap": (
+                                    source_frame - previous_frame
+                                    if previous_frame is not None
+                                    else None
+                                ),
+                                "timestamp_seconds": (
+                                    round(resolved_timestamp, 3)
+                                    if resolved_timestamp is not None
+                                    else None
+                                ),
+                                "confidence": confidence_value,
+                                "track_hits": getattr(track, "hits", None),
+                                "line": counting_line.to_dict(),
+                                "dead_zone": self.dead_zone,
                             }
                         )
-                    self._last_sides[track_id] = current_side
-                self._last_centers[track_id] = center
-            else:
-                self._last_centers[track_id] = center
+                    last_sides[track_id] = current_side
+                    last_outside_centers[track_id] = center
+                    last_outside_frames[track_id] = source_frame
+            self._last_centers[track_id] = center
 
         return self
 
@@ -653,7 +825,15 @@ class ObjectCounter:
         self._seen_track_ids.clear()
         self._track_labels.clear()
         self._last_centers.clear()
-        self._last_sides.clear()
+        for state in self._line_states:
+            state["last_sides"].clear()
+            state["last_outside_centers"].clear()
+            state["last_outside_frames"].clear()
+            state["in"] = 0
+            state["out"] = 0
+            state["by_class"].clear()
+        self._last_source_frame = None
+        self._last_timestamp = None
         self._trajectories.clear()
         self._crossing_events.clear()
         self._in_count = 0
@@ -720,10 +900,14 @@ class ObjectCounter:
             "in_count": self.in_count,
             "out_count": self.out_count,
             "directional_counts": self.directional_counts,
+            "per_line_counts": self.per_line_counts,
+            "counting_lines": [line.to_dict() for line in self.counting_lines],
+            "crossing_events": self.crossing_events,
             "trajectories": {
                 str(track_id): [list(point) for point in points]
                 for track_id, points in self.trajectories.items()
             },
+            "video": self._video,
             "frames_processed": self._frame_count,
             "counting_line": self.counting_line.to_dict()
             if self.counting_line is not None
@@ -785,6 +969,9 @@ def export_counter_csv(counter: ObjectCounter, path: str | Path, **kwargs: Any) 
     for label, values in sorted(counter.directional_counts.items()):
         rows.append([f"{label}_in", values.get("in", 0)])
         rows.append([f"{label}_out", values.get("out", 0)])
+    for line_label, values in sorted(counter.per_line_counts.items()):
+        rows.append([f"line:{line_label}:in", values.get("in", 0)])
+        rows.append([f"line:{line_label}:out", values.get("out", 0)])
     rows.append(["frames_processed", counter._frame_count])
     try:
         with resolved.open("w", newline="", encoding="utf-8") as handle:

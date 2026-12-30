@@ -131,3 +131,84 @@ def test_invalid_report_path(tmp_path: Path) -> None:
     report = EvaluationReport()
     with pytest.raises(ValidationError):
         export_report_json(report, tmp_path / "report.txt")
+
+
+def test_idf1_penalises_missed_ground_truth_boxes() -> None:
+    ground_truth = [
+        [(1, 0, 0, 10, 10), (2, 50, 50, 60, 60)],
+        [(1, 2, 2, 12, 12)],
+        [(1, 4, 4, 14, 14)],
+        [(1, 6, 6, 16, 16)],
+    ]
+    predictions = [
+        [(1, 0, 0, 10, 10)],
+        [(1, 2, 2, 12, 12)],
+        [(1, 4, 4, 14, 14)],
+        [(1, 6, 6, 16, 16)],
+    ]
+    result = evaluate_tracking(ground_truth, predictions)
+    # IDTP = 4. GT 2 is never detected, so IDFN = 1 and IDFP = 0.
+    assert result.id_true_positives == 4
+    assert result.id_false_negatives == 1
+    assert result.id_false_positives == 0
+    assert result.id_precision == pytest.approx(1.0)
+    assert result.id_recall == pytest.approx(4 / 5)
+    assert result.idf1 == pytest.approx(8 / 9)
+    assert any("Identity coverage" in warning for warning in result.warnings)
+
+
+def test_idf1_uses_best_one_to_one_identity_assignment() -> None:
+    ground_truth = []
+    predictions = []
+    for index in range(4):
+        x = index * 2.0
+        ground_truth.append([(1, x, 0, x + 10, 10), (2, x, 100, x + 10, 110)])
+        if index == 1:
+            predictions.append([(20, x, 0, x + 10, 10), (10, x, 100, x + 10, 110)])
+        else:
+            predictions.append([(10, x, 0, x + 10, 10), (20, x, 100, x + 10, 110)])
+    result = evaluate_tracking(ground_truth, predictions)
+    # Best assignment: GT1 -> pred10 (3 frames) and GT2 -> pred20 (3 frames).
+    assert result.id_true_positives == 6
+    assert result.id_false_negatives == 2
+    assert result.id_false_positives == 2
+    assert result.idf1 == pytest.approx(12 / 16)
+    assert result.id_switches == 4
+
+
+def test_all_missed_frames_give_zero_idf1() -> None:
+    ground_truth = [[(1, 0, 0, 10, 10)], [(1, 2, 2, 12, 12)]]
+    predictions = [[], []]
+    result = evaluate_tracking(ground_truth, predictions)
+    assert result.idf1 == 0.0
+    assert result.id_precision == 0.0
+    assert result.id_recall == 0.0
+    assert result.true_positives == 0
+    assert result.false_negatives == 2
+    assert result.mota == pytest.approx(0.0)
+
+
+def test_fragmentation_counts_interior_gaps_only() -> None:
+    ground_truth = [
+        [(1, 0, 0, 10, 10)],
+        [(1, 2, 0, 12, 10)],
+        [(1, 4, 0, 14, 10)],
+        [(1, 6, 0, 16, 10)],
+        [(1, 8, 0, 18, 10)],
+    ]
+    predictions = [
+        [(1, 0, 0, 10, 10)],
+        [(1, 2, 0, 12, 10)],
+        [],
+        [(1, 6, 0, 16, 10)],
+        [],
+    ]
+    result = evaluate_tracking(ground_truth, predictions)
+    assert result.fragments == 1
+    assert result.id_switches == 0
+    assert result.motp == pytest.approx(1.0)
+    assert result.mean_matched_iou == pytest.approx(1.0)
+    assert result.mota == pytest.approx(1 - 2 / 5)
+    payload = result.to_dict()
+    assert payload["mean_matched_iou"] == pytest.approx(1.0)
+    assert payload["id_true_positives"] == 3

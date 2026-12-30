@@ -16,7 +16,90 @@ repository state, corrected metrics and measured results.
 - Evaluation and metrics in `src/evaluation/`.
 - Ground-truth loading in `src/evaluation/ground_truth.py`.
 
-## Detector comparison
+## Phase 15 update (AI-generated, AI-reviewed labels)
+
+The original ground truth for frames 120-149 is invalid template data (Phase 14
+audit): its boxes sit on the wrong objects. All older detection and tracking
+numbers in this report that use that ground truth are therefore historical and
+invalid. They are kept below for record only.
+
+Phase 15 rebuilt the labels for the 30 frames 120-149 from the original video
+frames with AI only (one AI reviewer, no human reviewer, no detector used to
+place boxes): 156 boxes, 10 persistent tracks. The labels are AI-generated and
+AI-reviewed, not human-verified ground truth. Reports:
+`evaluation/real_world_annotation/results/phase_15_ai_validation/`.
+
+Evaluation on the Phase 15 labels (per-frame, class-aware, IoU 0.5, no tuning):
+
+RF-DETR Nano (default threshold 0.25, class-aware NMS 0.70, full frame, CPU):
+- TP 139, FP 79, FN 17, precision 0.638, recall 0.891, F1 0.743, mean matched IoU 0.794.
+- With non-target detections as background false positives: TP 139, FP 158, FN 17, precision 0.468, recall 0.891, F1 0.614.
+- Per class (F1): person 0.690, car 0.945, truck 0.667; no bus, motorcycle or bicycle instances.
+- Inference: 383.9 ms/frame; process RSS 837.4 MB after model load (peak 837.4 MB).
+
+RT-DETRv2 R18VD (cached predictions, threshold 0.25, full frame, CPU):
+- TP 137, FP 320, FN 19, precision 0.300, recall 0.878, F1 0.447, mean matched IoU 0.771.
+- With non-target detections as background false positives: TP 137, FP 457, FN 19, precision 0.231, recall 0.878, F1 0.365.
+- Inference: 911.5 ms/frame from the cached run. Memory was not measured in Phase 15 because the optional environment has no torch.
+
+Limits: one recording only (30 consecutive frames, 1.2 s); splits are
+time-ordered frames of the same clip, so independent recording-level
+generalization cannot be measured. No detector default was changed.
+
+## RT-DETRv2 resolution (production phase)
+
+The optional RT-DETRv2 environment (`.venv-rtdetr`) was missing PyTorch. This has been
+resolved by installing CPU-only PyTorch 2.16.0+cpu, opencv-python, pillow and pytest.
+RT-DETRv2 now loads the checkpoint and runs inference (1548 ms, 6 detections on
+frame 120). All 15 RT-DETRv2 tests pass. RF-DETR Nano remains the default.
+
+## Phase 16 update (final completion)
+
+Phase 16 re-ran the full pipeline once and produced final deliverables under
+`evaluation/real_world_annotation/results/phase_16_final_completion/` (ignored by
+Git). No commit, push or tag was performed.
+
+Code fixes applied in Phase 16 (all tested):
+- `src/evaluation/metrics.py`: IDF1 corrected (IDFN/IDFP now include all
+  unmatched GT/pred boxes); added `id_true_positives`, `id_false_positives`,
+  `id_false_negatives`, `id_precision`, `id_recall`, `mean_matched_iou`;
+  Hungarian assignment via scipy with greedy fallback.
+- `src/analytics/counter.py`: crossings counted only inside the drawn line
+  segment (`_crossing_within_segment`).
+- `src/tracking/bytetrack.py`: removed tracks no longer linger in `lost_stracks`
+  one frame (`lost = _sub_stracks(lost, removed_now)`).
+- `src/tracking/tracker.py`: `frame_rate` parameter added and validated.
+- `src/processing/video_processor.py`: writer/result dims from first frame;
+  own tracker gets `frame_rate=round(metadata.fps)`.
+- `app.py`: `CountingLine` import; dashboard adds "IN direction" selectbox
+  (Top to bottom / Bottom to top); stale-state keys for image/video outputs.
+
+Final results (Phase 16):
+- Annotation audit: 156 annotations, 0 issues.
+- RF-DETR Nano: TP 139, FP 79, FN 17, precision 0.638, recall 0.891, F1 0.743,
+  mean matched IoU 0.794. Reproduced Phase 15 cache (297/297). Mean inference
+  408.4 ms/frame; model load 14.5 s; peak RSS 837 MB.
+- RT-DETRv2 (cached): TP 137, FP 320, FN 19, precision 0.300, recall 0.878,
+  F1 0.447. Not re-run (optional environment has no torch).
+- Tracking (RF tracker, 25 FPS): MOTA 0.462, MOTP 0.781, IDF1 0.767, ID
+  switches 0, 13 unique tracks. RT tracker: MOTA 0.212, IDF1 0.590, ID switches
+  11, 17 unique tracks.
+- Counting: synthetic scenarios all passed. Real-clip run counted 1 crossing;
+  real-world counting accuracy remains unvalidated.
+- End-to-end video (30 frames, 1920x1080, tracking + analytics): 15.59 s,
+  1.96 FPS, output and H.264 written.
+- Quality: pytest 272 passed, 1 skipped; ruff check, ruff format, pip check all
+  passed.
+- Streamlit health check: `/_stcore/health` returned 200 OK.
+
+Deliverables: `phase_16_final_report.md`, `completion_matrix.json`,
+`reproducibility_report.json`, `detector_final_comparison.json`,
+`tracking_final_evaluation.json`, `counting_final_evaluation.json`,
+`performance_final_benchmark.json`, `test_results.json`,
+`dependency_and_license_audit.md`, `remaining_limitations.md`,
+`release_readiness_checklist.md`.
+
+## Detector comparison (historical, invalid ground truth)
 
 Corrected per-frame evaluation on 30 frames (frames 120-149):
 
@@ -114,7 +197,7 @@ Counting accuracy remains unvalidated.
 
 ## Test results
 
-- Full pytest: 242 passed, 1 skipped.
+- Full pytest: 272 passed, 1 skipped (RT-DETRv2 environment has no torch).
 - Ruff check: passed.
 - Ruff format check: passed.
 - pip check: passed.
@@ -129,7 +212,10 @@ Counting accuracy remains unvalidated.
 
 ## Known limitations
 
-- Ground truth is limited to 34 distinct frames.
+- The original ground truth is invalid template data. The Phase 15 AI-generated
+  labels (30 frames, 156 boxes, one AI reviewer) are the only usable labels and
+  are preliminary. Independent recording-level generalization cannot be measured.
+- Ground truth is limited to 34 distinct frames (historical count).
 - Only person and car are annotated.
 - Person detection is weak.
 - Tracking identity coverage is limited.
@@ -148,6 +234,17 @@ Counting accuracy remains unvalidated.
 
 ## Release readiness
 
-Partially ready. Automated checks pass, but detection quality, ground-truth
-coverage, tracking metric depth, counting validation and RT-DETRv2 integration
-remain incomplete.
+Phase 16 checks pass:
+- `pytest -q`: 272 passed, 1 skipped.
+- `ruff check .`: all checks passed.
+- `ruff format --check .`: all files formatted.
+- `pip check`: no broken requirements found.
+
+However, these are code-quality checks only. Detection quality, ground-truth
+coverage, tracking metric depth, counting validation, and RT-DETRv2 integration
+remain limited (see `remaining_limitations.md`). The project is functional and
+ready for code-level review, but results should not be claimed as production-
+ready accuracy until human-verified ground truth and additional dataset
+coverage are available.
+
+Final deliverables are under `evaluation/real_world_annotation/results/phase_16_final_completion/` and ignored by Git.

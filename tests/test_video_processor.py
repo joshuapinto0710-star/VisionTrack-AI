@@ -290,3 +290,57 @@ def test_convert_video_to_h264_preserves_original_on_failure(
     path.write_bytes(original)
     assert vp._convert_video_to_h264(path) is False
     assert path.read_bytes() == original
+
+
+def test_process_video_uses_first_frame_dimensions_for_writer(
+    monkeypatch: pytest.MonkeyPatch, video_file: Path, settings: Settings
+) -> None:
+    # Metadata says 64x48 but the decoder returns 80x60 frames (for example after rotation).
+    make_capture(monkeypatch, [(True, make_frame(width=80, height=60)), (False, None)])
+    created: dict[str, object] = {}
+    writer = MagicMock()
+    writer.isOpened.return_value = True
+
+    def fake_writer(*args: object, **kwargs: object) -> MagicMock:
+        created["size"] = args[3]
+        return writer
+
+    monkeypatch.setattr(cv2, "VideoWriter", fake_writer)
+    monkeypatch.setattr(cv2, "VideoWriter_fourcc", lambda *args: 0)
+    detector = make_detector(settings, [single_result([], [], [])])
+
+    result = process_video(video_file, settings, detector=detector)
+
+    assert created["size"] == (80, 60)
+    assert result.width == 80
+    assert result.height == 60
+    assert writer.write.call_count == 1
+
+
+def test_process_video_uses_video_frame_rate_for_tracker(
+    monkeypatch: pytest.MonkeyPatch, video_file: Path, settings: Settings
+) -> None:
+    from src.processing import video_processor as vp
+
+    make_capture(
+        monkeypatch,
+        [(True, make_frame()), (False, None)],
+        metadata={
+            cv2.CAP_PROP_FRAME_WIDTH: 64,
+            cv2.CAP_PROP_FRAME_HEIGHT: 48,
+            cv2.CAP_PROP_FPS: 15.0,
+            cv2.CAP_PROP_FRAME_COUNT: 1,
+        },
+    )
+    make_writer(monkeypatch, True)
+    detector = make_detector(settings, [single_result([(1.0, 2.0, 10.0, 20.0)], [0.9], [0])])
+    seen: dict[str, object] = {}
+    original_tracker = vp.Tracker
+
+    def tracker_spy(active: object, **kwargs: object) -> object:
+        seen.update(kwargs)
+        return original_tracker(active, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(vp, "Tracker", tracker_spy)
+    process_video(video_file, settings, detector=detector, tracking=True)
+    assert seen.get("frame_rate") == 15
