@@ -78,34 +78,31 @@ flowchart TD
 The following screenshots were captured from the running Streamlit application.
 
 ### Dashboard overview
-![Dashboard overview](docs/assets/screenshots/01-overview.png)
+![Dashboard overview](docs/screenshots/01-overview.png)
 
 ### Image detection
-![Image detection](docs/assets/screenshots/02-image-detection.png)
+![Image detection](docs/screenshots/02-image-detection.png)
 
 ### Video detection
-![Video detection](docs/assets/screenshots/03-video-detection.png)
+![Video detection](docs/screenshots/03-video-detection.png)
 
 ### Tracking and counting
-![Tracking and counting](docs/assets/screenshots/04-tracking-counting.png)
+![Tracking and counting](docs/screenshots/04-tracking-and-counting.png)
 
 ### Analytics
-![Analytics](docs/assets/screenshots/05-analytics.png)
-
-### Live RTSP camera
-![Live RTSP camera](docs/assets/screenshots/06-live-rtsp-camera.png)
+![Analytics](docs/screenshots/05-analytics.png)
 
 ### Model comparison
-![Model comparison](docs/assets/screenshots/07-model-comparison.png)
+![Model comparison](docs/screenshots/06-model-comparison.png)
 
 ### Autonomous annotation results
-![Autonomous annotation results](docs/assets/screenshots/08-autonomous-annotation-results.png)
+![Autonomous annotation results](docs/screenshots/07-autonomous-annotation-results.png)
 
 ### Evaluation and performance reports
-![Evaluation and performance reports](docs/assets/screenshots/09-evaluation-performance-reports.png)
+![Evaluation and performance reports](docs/screenshots/08-evaluation-and-performance-reports.png)
 
 ### Export centre
-![Export centre](docs/assets/screenshots/10-export-centre.png)
+![Export centre](docs/screenshots/09-export-centre.png)
 
 ## Architecture diagram
 
@@ -653,6 +650,20 @@ evaluation utilities.
 The dependency tree was inspected for the current environment. No AGPL or GPL
 package remains after removing the Ultralytics packages. This is an engineering
 inventory, not legal advice, and it does not clear the project for publication.
+
+## Recording-level splits
+
+Frames from one recording are correlated, so a per-frame random split would leak
+the same recording across train, validation, and test. `src/evaluation/splits.py`
+provides `recording_grouped_split`, which assigns every frame of a recording to
+exactly one split. By default it orders recordings by their earliest timestamp so
+train uses earlier recordings and test uses later ones. Tests for group isolation,
+temporal ordering, determinism, and invalid input are in `tests/test_splits.py`.
+
+The current annotation evaluation still uses frames from one recording only, so
+it cannot measure recording-level generalization. This utility is provided for
+future multi-recording datasets; it does not change the existing single-recording
+results.
 
 ## Troubleshooting
 
